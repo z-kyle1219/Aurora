@@ -49,7 +49,7 @@ def _log_failure(reason: str, round_number: int, trace: list[dict]) -> None:
 
 
 def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=0.3,
-              history=None):
+              history=None, *, system_prompt: str = SYSTEM_PROMPT) -> tuple[str, list[dict]]:
     """跑一次带工具调用的 agent 回环，返回 (最终回答, 过程记录)。
 
     validators: 可选，{工具名: 校验函数}。校验函数接收工具返回的字符串，
@@ -72,7 +72,7 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
     except Exception:
         _log_failure("client_error", 0, [])
         raise
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": system_prompt}]
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": question})

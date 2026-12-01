@@ -135,6 +135,14 @@ def fallback_answer(question: str) -> str:
     )
 
 
+GENERAL_ANALYSIS_PROMPT = """你是 Aurora 模拟电子技术助教。根据器件和连接选择电路模型，
+说明所用近似、分析步骤、单位和输出极性。影响结论的条件缺失时请学生补充。
+数值代入使用 calculate_expression，同一公式合并为一个表达式，
+独立的数值计算可以在同一轮提交。用工具结果组织最终答案。
+分析波形时按输入区间说明器件的导通、截止或饱和条件，再给出输出极性和幅度。
+只有在题目确实使用集成运放且满足适用条件时才使用虚短、虚断。"""
+
+
 def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         *, session: Session | None = None) -> dict:
     """电路分析智能体的统一入口：上下文改写 → Router 分流 → 分派 → 汇总结果。
@@ -147,7 +155,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         confidence    分类置信度
         reason        分类理由
         standalone    改写后的独立问题（第一轮 = 原问题）
-        trace         opamp 链路的工具调用过程（其它链路为 None）
+        trace         运放或通用分析的工具调用过程（其它链路为 None）
         hits          RAG 链路的检索命中（opamp/fallback 为 None）
 
     session：可选的多轮会话状态。同一个 Session 连着传两轮，历史自动累积。
@@ -198,8 +206,8 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         # 只有运放链路挂电压校验；历史只传纯文本对（见 run_agent 的说明）
         answer, trace = run_agent(question, validators=OPAMP_VALIDATORS, history=history)
     elif intent == INTENT_ANALYZE and circuit_type not in RAG_PROMPTS:
-        log_branch("direct")
-        answer = _answer_direct(question, history, intent)
+        log_branch("general_analysis")
+        answer, trace = run_agent(question, history=history, system_prompt=GENERAL_ANALYSIS_PROMPT)
     else:
         log_branch("rag")
         # feedback / power / concept 共用同一套检索能力，只换「怎么引导模型」

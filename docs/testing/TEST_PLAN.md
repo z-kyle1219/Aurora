@@ -305,6 +305,8 @@ A 类列出的用例若在 `DEFECTS.md` 中查不到对应缺陷，不得计入�
 | PIP-E2E-002 | pipeline | E2E | 空索引全链 | 空 `VectorStore` + concept 路由 | 返回"课件库还是空的…"，`hits==[]`，Session +2；降级文案作为用户实际看到的回答写入历史（§13 第 13 条已定案） | 全链 | fake | P1 |
 | PIP-E2E-003 | pipeline | E2E | 在线冒烟（少量） | 五类各 1 题 + 1 个多轮剧本 | 请求成功、schema 完整、无未处理协议错误；**不判质量** | DeepSeek、BGE、真实索引 | 不 Mock，手动/定时 | P1 |
 
+| PIP-INT-006 | pipeline | Integration | 差分对通用分析 | 7-15 数值计算、7-14 波形分析 | concept + analyze 使用通用提示词与计算器，运放校验不参与，正常写回 | Router 与 Agent scripted fake，真实计算器 | P0 |
+
 ### 6.10 Session 与多轮
 
 | Test ID | Module | Level | Objective | Input / Scenario | Expected Result | Dependencies | Mock Strategy | Priority |

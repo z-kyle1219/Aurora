@@ -1,15 +1,57 @@
 """Pipeline 编排集成测试：五分支统一返回、异常传播、零外部调用与临时 Session。"""
 
 import copy
+import json
 
 import pytest
 
-from aurora import agent, pipeline, rewrite
+from aurora import agent, pipeline, rewrite, router
 from aurora.chunker import Chunk
 from aurora.session import Session
 from aurora.vector_store import SearchResult
 
 QUESTION = "反相比例电路 R1=10k，Rf=100k，ui=-3V，求 uo"
+
+
+@pytest.mark.parametrize(("question", "expression", "expected"), [
+    ("7-15 对称晶体管差分对，每侧 r_be=5kΩ，基极串联 R_B=2kΩ，"
+     "β=100，发射极间电位器为 0.5kΩ 且滑臂居中，求差模输入电阻。",
+     "2*(5+2+101*0.25)", "64.5"),
+    ("7-14 晶体管差分对，尾电流 2mA，集电极电阻 5kΩ，"
+     "分析差模输出波形并求忽略饱和时的极限幅值。", "2*5", "10"),
+], ids=["7-15-input-resistance", "7-14-waveform-limit"])
+def test_pip_int_006__differential_pair_uses_general_calculator(
+    monkeypatch, scripted_client_factory, response_factory, message_factory,
+    tool_call_factory, question, expression, expected,
+):
+    """PIP-INT-006：按 Router 返回的通用分析标签实际执行计算并写回。"""
+    fake = scripted_client_factory([
+        response_factory(message_factory(tool_calls=[tool_call_factory(
+            "route_circuit", '{"circuit_type":"concept","intent":"analyze","confidence":0.95}',
+        )])),
+        response_factory(message_factory(tool_calls=[tool_call_factory(
+            "calculate_expression", json.dumps({"expr": expression}), call_id="calc",
+        )])),
+        response_factory(message_factory(content="分析完成")),
+    ])
+    for module in (router, agent):
+        monkeypatch.setattr(module, "get_client", lambda: fake)
+    session = Session()
+    result = pipeline.run(question, session=session)
+    assert result["circuit_type"] == "concept"
+    assert result["intent"] == "analyze"
+    assert result["hits"] is None
+    assert result["trace"][0]["warning"] is None
+    assert fake.calls[0]["messages"][-1]["content"] == question
+    assert fake.calls[1]["messages"][0]["content"] == pipeline.GENERAL_ANALYSIS_PROMPT
+    assert fake.calls[1]["messages"][-1]["content"] == question
+    assert fake.last_call["messages"][-1] == {
+        "role": "tool", "tool_call_id": "calc", "content": expected,
+    }
+    assert session.context() == [
+        {"role": "user", "content": question}, {"role": "assistant", "content": "分析完成"},
+    ]
+    fake.assert_exhausted()
 
 
 def _route_info(circuit_type):
