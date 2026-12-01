@@ -1,6 +1,7 @@
 """本机聊天 HTTP 契约与 SQLite 集成测试。"""
 
 import json
+import logging
 import base64
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -11,11 +12,48 @@ import pytest
 from anyio.from_thread import start_blocking_portal
 from fastapi.testclient import TestClient
 
-from aurora import api, rag, rewrite, router, vision
+from aurora import agent, api, rag, rewrite, router, vision
 from aurora.vector_store import VectorStore
 
 
 IMAGE = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nexample").decode("ascii")
+
+
+def test_api_int_009__request_id_links_agent_failure_trace(
+    tmp_path, monkeypatch, http_request, caplog,
+    scripted_client_factory, response_factory, message_factory, tool_call_factory,
+):
+    """API-INT-009：轮数耗尽保留诊断记录，失败轮次不写入历史。"""
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error.aurora")
+    fake = scripted_client_factory([
+        response_factory(message_factory(tool_calls=[
+            tool_call_factory("calculate_expression", '{"expr":"2+2"}', call_id=f"call-{i}")
+        ]), finish_reason="tool_calls")
+        for i in range(5)
+    ])
+    monkeypatch.setattr(agent, "get_client", lambda: fake)
+    monkeypatch.setattr(api.pipeline, "route", lambda _: {"circuit_type": "opamp", "intent": "analyze"})
+    app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
+    sid = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
+    path = f"/api/v1/sessions/{sid}/messages"
+    response = http_request(app, "POST", path, {"content": "测试电路"}, raw=True)
+    assert response.status_code == 502
+    identifier = response.headers["X-Request-ID"]
+    events = {}
+    for record in caplog.records:
+        if record.name == "uvicorn.error.aurora":
+            event = json.loads(record.getMessage())
+            if event["request_id"] == identifier:
+                events[event["event"]] = event
+    assert events["pipeline_branch"]["branch"] == "agent"
+    assert events["agent_failed"]["reason"] == "max_rounds_exhausted"
+    steps = events["agent_failure_trace"]["tools"]
+    assert [step["round"] for step in steps] == [1, 2, 3, 4, 5]
+    assert steps[-1]["result"] == "4"
+    assert events["http_request"]["status"] == 502
+    assert all("测试电路" not in record.getMessage() for record in caplog.records)
+    assert http_request(app, "GET", path) == (200, {"messages": []})
+    fake.assert_exhausted()
 
 
 @pytest.fixture(scope="module")

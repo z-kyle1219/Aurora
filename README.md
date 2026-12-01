@@ -20,6 +20,8 @@ HTTP 层使用 FastAPI 和 Uvicorn。启动后可打开 [本机 Swagger 文档](
 
 聊天页支持上传 PNG、JPEG 或 WebP 电路图（最大 5 MB）。图片识别需在 `.env` 配置 `VISION_API_KEY`、`VISION_MODEL` 和视觉服务的 `VISION_BASE_URL`；服务须兼容 OpenAI `image_url` 输入。识别结果可编辑，关键连接、极性或参数不清时须先确认；会话只保存最终提交的文字描述，不保存图片。
 
+排查答题失败时，用 `uv run python -m aurora.api --log-level debug` 启动服务。从浏览器网络面板读取失败响应的 `X-Request-ID`，在服务终端查找同一 ID 的日志。默认输出请求和失败摘要，调试级别额外输出失败时的工具参数、结果和校验警告。
+
 ## 能力边界
 
 Aurora 可以直接解释通用概念、提供模电学习建议，也可以查询已建索引的教材或课件出处。

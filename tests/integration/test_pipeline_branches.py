@@ -249,10 +249,6 @@ def test_pip_int_004__temporary_sessions_do_not_leak_between_calls(monkeypatch):
     assert second["answer"] == "回答-第二问"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEF-07 轮数耗尽占位文案被当正常答案写回 Session",
-)
 def test_pip_int_005__max_rounds_exhaustion_does_not_write_history(
     monkeypatch,
     scripted_client_factory,
@@ -262,7 +258,6 @@ def test_pip_int_005__max_rounds_exhaustion_does_not_write_history(
 ):
     """PIP-INT-005：§13-3 已定案——轮数耗尽抛 RuntimeError，Session 长度不变。
 
-    缺陷 DEF-07：当前 run_agent 返回占位文案，pipeline 将其写入历史，与正常答案不可区分。
     """
     session = Session()
     monkeypatch.setattr(pipeline, "route", lambda question: _route_info("opamp"))

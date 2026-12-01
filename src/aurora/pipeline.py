@@ -18,6 +18,8 @@
 """
 
 from aurora.agent import run_agent
+from aurora.diagnostics import log_event
+import logging
 from aurora.config import DEEPSEEK_MODEL, get_client
 from aurora.rag import ask_rag
 from aurora.rewrite import rewrite_question
@@ -168,26 +170,38 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
     clarification = route_info.get("clarification")
     trace = hits = None
 
+    def log_branch(branch: str) -> None:
+        log_event(logging.INFO, "pipeline_branch", circuit_type=circuit_type,
+                  intent=intent, branch=branch)
+
     if intent == INTENT_OUT_OF_SCOPE or (intent is None and circuit_type == TYPE_FALLBACK):
+        log_branch("fallback")
         answer = fallback_answer(question)
     elif intent == INTENT_ANALYZE and clarification:
+        log_branch("clarification")
         answer = clarification
     elif intent in {INTENT_EXPLAIN, INTENT_STUDY}:
+        log_branch("direct")
         answer = _answer_direct(question, history, intent)
     elif intent == INTENT_LOCATE:
         if store is None or not len(store):
+            log_branch("locate_empty")
             answer, hits = "当前没有可用的资料索引，暂时无法核对出处。", []
         else:
+            log_branch("locate_rag")
             answer, hits = ask_rag(
                 question, store, top_k=top_k, history=history,
                 query=standalone, system_prompt=LOCATE_PROMPT,
             )
     elif circuit_type == TYPE_OPAMP:
+        log_branch("agent")
         # 只有运放链路挂电压校验；历史只传纯文本对（见 run_agent 的说明）
         answer, trace = run_agent(question, validators=OPAMP_VALIDATORS, history=history)
     elif intent == INTENT_ANALYZE and circuit_type not in RAG_PROMPTS:
+        log_branch("direct")
         answer = _answer_direct(question, history, intent)
     else:
+        log_branch("rag")
         # feedback / power / concept 共用同一套检索能力，只换「怎么引导模型」
         # （查表拿提示词，concept 不在表里 → None → 用 rag.py 的默认提示词）
         answer, hits = ask_rag(

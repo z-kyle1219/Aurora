@@ -87,17 +87,12 @@ def test_agt_unit_003__bad_arguments_and_unknown_tool_become_tool_messages(
     fake.assert_exhausted()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEF-07 轮数耗尽返回占位文案而非抛 RuntimeError",
-)
-def test_agt_unit_004__max_rounds_exhaustion_returns_placeholder_with_full_trace(
+def test_agt_unit_004__max_rounds_exhaustion_raises_with_failure_trace(
     monkeypatch, scripted_client_factory, response_factory, message_factory, tool_call_factory
 ):
     """AGT-UNIT-004①：轮数耗尽应抛 RuntimeError，而不是把占位文案当正常回答。
 
     TEST_PLAN §13-3 已定案（2026-11-22）：统一抛异常，Pipeline 因此不写回历史。
-    缺陷 DEF-07 修复后本用例转为 XPASS，需删除 xfail 并同步 PIP-INT-005。
     """
     responses = [
         response_factory(

@@ -375,7 +375,7 @@ class Session:
 
 - `config.py`：缺少 key 时主动失败。
 - `router.py`：无 tool call、JSON 解析失败和非法标签时回退到 `concept`。
-- `agent.py`：非法工具 JSON 按空参数执行；截断且无内容时抛出 `RuntimeError("模型输出达到长度限制")`，截断但已有内容时按正常回答返回（已定案为与前者一致抛异常，尚未修复，DEF-08），其他无内容响应抛出 `RuntimeError("模型没有返回有效内容")`；达 `max_rounds` 时返回占位文案（已定案为抛 `RuntimeError`，尚未修复，DEF-07）。
+- `agent.py`：非法工具 JSON 按空参数执行；截断且无内容时抛出 `RuntimeError("模型输出达到长度限制")`，截断但已有内容时按正常回答返回（已定案为与前者一致抛异常，尚未修复，DEF-08），其他无内容响应抛出 `RuntimeError("模型没有返回有效内容")`；达 `max_rounds` 时记录失败并抛出 `RuntimeError`，本轮不写入会话。
 - `tools.py`：将 `ValueError`、`ZeroDivisionError`、`OverflowError`、`SyntaxError` 与 `TypeError` 统一转换为可返回给模型的 `计算失败：…` 字符串；复数结果、关键字参数、超长表达式与超限幂运算均以 `ValueError` 拒绝，`TypeError`（参数不匹配）不会穿出工具边界。
 - `rewrite.py`：异常、空结果或超过 500 字时回退原问题；正常结果会剥离首尾空白和引号。
 - `rag.py`：空索引时返回提示文本；该用户可见降级回答会由 Pipeline 写入 Session（已定案保留此行为）。
@@ -385,7 +385,7 @@ class Session:
 
 `rewrite_question()` 用 `try/except Exception` 兜底，任何异常、空结果或超过 500 字均回退原问题（`rewrite.py:98-119`，commit `cf01520`）。
 
-聊天 API 使用标准库 `logging` 记录索引加载失败和请求异常，Uvicorn 输出服务日志。项目尚未建立统一的结构化日志、请求 ID 和持久化指标。
+聊天 API 通过 Uvicorn 输出结构化事件。每个 HTTP 请求生成独立 ID，通过 `X-Request-ID` 返回，并与本次请求中的分支及失败日志关联。Agent 的失败摘要记录原因和轮次，调试级别额外输出失败前的工具 trace。图片识别和文字答题拥有各自的请求 ID。
 
 ## 12. 测试与评测现状
 

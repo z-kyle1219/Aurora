@@ -16,8 +16,10 @@
 """
 
 import json
+import logging
 
 from aurora.config import DEEPSEEK_MODEL, get_client
+from aurora.diagnostics import log_event
 from aurora.tools import TOOLS, execute_tool
 
 SYSTEM_PROMPT = """你是「Aurora」，一位严谨的模拟电子技术课程助教，专长是电路分析。
@@ -39,6 +41,13 @@ SYSTEM_PROMPT = """你是「Aurora」，一位严谨的模拟电子技术课程�
 用中文回答，保持引导式教学风格，但计算题必须给出确定的数值结果。"""
 
 
+def _log_failure(reason: str, round_number: int, trace: list[dict]) -> None:
+    log_event(logging.WARNING, "agent_failed", reason=reason, round=round_number,
+              tool_count=len(trace))
+    log_event(logging.DEBUG, "agent_failure_trace", reason=reason, round=round_number,
+              tools=trace)
+
+
 def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=0.3,
               history=None):
     """跑一次带工具调用的 agent 回环，返回 (最终回答, 过程记录)。
@@ -58,22 +67,31 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
     过程记录（trace）是给演示和评测用的：把「模型点了什么菜、我们上了
     什么菜、有没有触发校验」都记下来，这正是「可评测解题流水线」要的东西。
     """
-    client = get_client()
+    try:
+        client = get_client()
+    except Exception:
+        _log_failure("client_error", 0, [])
+        raise
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": question})
     trace = []
 
-    for _ in range(max_rounds):
-        resp = client.chat.completions.create(
-            model=DEEPSEEK_MODEL,
-            messages=messages,
-            tools=tools,
-            temperature=temperature,
-        )
-        choice = resp.choices[0]
-        msg = choice.message
+    failure_trace = []
+    for round_number in range(1, max_rounds + 1):
+        try:
+            resp = client.chat.completions.create(
+                model=DEEPSEEK_MODEL,
+                messages=messages,
+                tools=tools,
+                temperature=temperature,
+            )
+            choice = resp.choices[0]
+            msg = choice.message
+        except Exception:
+            _log_failure("model_error", round_number, failure_trace)
+            raise
 
         # 模型请求了工具 → 执行工具，把结果回传后进入下一轮
         if msg.tool_calls:
@@ -102,10 +120,15 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
                 except json.JSONDecodeError:
                     arguments = {}
 
-                result = execute_tool(name, arguments)
-
-                validator = (validators or {}).get(name)
-                warning = validator(result) if validator else None
+                try:
+                    result = execute_tool(name, arguments)
+                    validator = (validators or {}).get(name)
+                    warning = validator(result) if validator else None
+                except Exception:
+                    failure_trace.append({"round": round_number, "tool": name,
+                                          "arguments": arguments, "status": "error"})
+                    _log_failure("tool_error", round_number, failure_trace)
+                    raise
                 content = f"{result}\n[合理性校验] {warning}" if warning else result
 
                 trace.append({
@@ -114,6 +137,7 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
                     "result": result,
                     "warning": warning,
                 })
+                failure_trace.append({"round": round_number, **trace[-1]})
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": content})
 
         # 模型直接返回文本 → 最终回答
@@ -122,9 +146,12 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
 
         # 既没调工具、也没生成内容：区分「长度截断」与其它异常
         elif choice.finish_reason == "length":
+            _log_failure("output_truncated", round_number, failure_trace)
             raise RuntimeError("模型输出达到长度限制")
 
         else:
+            _log_failure("empty_output", round_number, failure_trace)
             raise RuntimeError("模型没有返回有效内容")
 
-    return "（已达到最大工具调用轮数，仍未得到最终回答）", trace
+    _log_failure("max_rounds_exhausted", max_rounds, failure_trace)
+    raise RuntimeError("已达到最大工具调用轮数，仍未得到最终回答")

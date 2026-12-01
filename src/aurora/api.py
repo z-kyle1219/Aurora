@@ -8,6 +8,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 from uuid import uuid4
 
 import uvicorn
@@ -20,6 +21,7 @@ from pydantic import BaseModel, StrictStr, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aurora import config, pipeline, vision
+from aurora.diagnostics import log_event, request_id
 from aurora.session import Session
 from aurora.vector_store import VectorStore
 
@@ -113,6 +115,25 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
 
     @app.middleware("http")
     async def local_requests(request: Request, call_next):
+        identifier = uuid4().hex
+        request.state.request_id = identifier
+        token = request_id.set(identifier)
+        started = perf_counter()
+        status = 500
+        try:
+            response = validate_local_request(request) or await call_next(request)
+            response.headers["X-Request-ID"] = identifier
+            response.headers["Cache-Control"] = "no-store"
+            status = response.status_code
+            return response
+        finally:
+            route = getattr(request.scope.get("route"), "path", None)
+            log_event(logging.WARNING if status >= 400 else logging.INFO, "http_request",
+                      method=request.method, route=route, status=status,
+                      elapsed_ms=round((perf_counter() - started) * 1000, 1))
+            request_id.reset(token)
+
+    def validate_local_request(request: Request) -> Response | None:
         host = request.headers.get("host", "")
         origin = request.headers.get("origin")
         if not re.fullmatch(r"(?:localhost|127[.]0[.]0[.]1)(?::[0-9]+)?", host) or (
@@ -137,9 +158,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                 0 < int(length) <= 7 * 1024 * 1024
             ):
                 return _error(422, "invalid_image", "图片请求无效或超过大小限制")
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        return None
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -157,7 +176,9 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     @app.exception_handler(Exception)
     async def internal_error(request: Request, exc: Exception) -> JSONResponse:
         _LOG.error("聊天 API 请求失败", exc_info=exc)
-        return _error(500, "internal_error", "服务处理失败")
+        response = _error(500, "internal_error", "服务处理失败")
+        response.headers["X-Request-ID"] = request.state.request_id
+        return response
 
     def require_ready() -> None:
         if store is None or not config.DEEPSEEK_API_KEY:
@@ -231,7 +252,10 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             except ValueError as exc:
                 raise _fail(422, "invalid_image", str(exc)) from exc
             except (APIError, RuntimeError) as exc:
+                log_event(logging.WARNING, "image_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "电路图识别失败，请重试") from exc
+            log_event(logging.INFO, "image_extracted",
+                      requires_confirmation=draft.requires_confirmation)
             return ImageDraft(**vars(draft))
 
     @app.post(messages)
@@ -242,6 +266,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             try:
                 result = pipeline.run(body.content, store, session=session)
             except (APIError, RuntimeError) as exc:
+                log_event(logging.WARNING, "answer_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "助教暂时无法回答，请重试") from exc
             if not isinstance(result["answer"], str) or not result["answer"].strip():
                 raise _fail(502, "upstream_error", "助教暂时无法回答")
@@ -266,6 +291,7 @@ def main() -> None:
     """启动仅监听回环地址的单进程开发服务器。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--log-level", choices=("info", "debug"), default="info")
     parser.add_argument("--database", type=Path, default=Path("data/local/chat.sqlite3"))
     parser.add_argument("--index", type=Path, default=Path("data/index"))
     args = parser.parse_args()
@@ -274,7 +300,8 @@ def main() -> None:
     except (OSError, ValueError, TypeError, EOFError):
         _LOG.warning("课件索引加载失败，聊天接口暂未就绪")
         store = None
-    uvicorn.run(create_app(args.database, store), host="127.0.0.1", port=args.port, workers=1)
+    uvicorn.run(create_app(args.database, store), host="127.0.0.1", port=args.port, workers=1,
+                log_level=args.log_level)
 
 
 if __name__ == "__main__":
