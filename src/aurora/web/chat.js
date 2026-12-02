@@ -32,16 +32,31 @@ function element(tag, className, content) {
   return node;
 }
 
+function appendMath(parent, source, original, displayMode = false) {
+  const node = element(displayMode ? "div" : "span", displayMode ? "math-display" : "");
+  try {
+    window.katex.render(source, node, { displayMode, output: "mathml", trust: false });
+  } catch {
+    node.textContent = original;
+  }
+  parent.append(node);
+}
+
 function appendInlineMarkdown(parent, text) {
-  const pattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^\s)]+\))/g;
+  const pattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^\s)]+\)|\\\(.+?\\\)|(?<![\\$])\$(?![\s$])(?:\\.|[^\\$\n])+?(?<!\s)\$(?!\$))/g;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     parent.append(document.createTextNode(text.slice(cursor, match.index)));
     const token = match[0];
     if (token.startsWith("**")) {
-      parent.append(element("strong", "", token.slice(2, -2)));
+      const strong = element("strong");
+      appendInlineMarkdown(strong, token.slice(2, -2));
+      parent.append(strong);
     } else if (token.startsWith("`")) {
       parent.append(element("code", "", token.slice(1, -1)));
+    } else if (token.startsWith("$") || token.startsWith("\\(")) {
+      const delimiterLength = token.startsWith("$") ? 1 : 2;
+      appendMath(parent, token.slice(delimiterLength, -delimiterLength), token);
     } else {
       const split = token.indexOf("](");
       const href = token.slice(split + 2, -1);
@@ -105,6 +120,23 @@ function renderMarkdown(text) {
       pre.append(element("code", "", code.join("\n")));
       fragment.append(pre);
       continue;
+    }
+    const formula = line.match(/^\s*(\$\$|\\\[)(.*)$/);
+    if (formula) {
+      const closing = formula[1] === "$$" ? "$$" : "\\]";
+      let end = index;
+      while (end < lines.length && !(end === index ? formula[2] : lines[end]).trimEnd().endsWith(closing)) {
+        end += 1;
+      }
+      if (end < lines.length) {
+        flushParagraph();
+        closeList();
+        const parts = [formula[2], ...lines.slice(index + 1, end + 1)];
+        parts[parts.length - 1] = parts.at(-1).trimEnd().slice(0, -closing.length);
+        appendMath(fragment, parts.join("\n").trim(), lines.slice(index, end + 1).join("\n"), true);
+        index = end;
+        continue;
+      }
     }
     if (!line.trim()) {
       flushParagraph();

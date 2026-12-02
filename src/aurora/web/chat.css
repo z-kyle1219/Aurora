@@ -123,6 +123,15 @@ h1 { margin: 14px 0 27px; font-size: 30px; text-align: center; }
 .message-body > :first-child { margin-top: 0; }
 .message-body > :last-child { margin-bottom: 0; }
 .message-body p { margin: 0 0 12px; white-space: pre-wrap; }
+.message-body .math-display {
+  margin: 18px 0;
+  padding: 5px 0;
+  overflow-x: auto;
+  text-align: center;
+  font-size: 1.14em;
+  white-space: pre-wrap;
+}
+.math-display > span { display: block; min-width: max-content; }
 .message-body h2, .message-body h3, .message-body h4 {
   margin: 22px 0 8px;
   line-height: 1.35;
