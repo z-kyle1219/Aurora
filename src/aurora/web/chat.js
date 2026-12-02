@@ -220,9 +220,17 @@ function messagePath(id) {
   return `${api}/${encodeURIComponent(id)}/messages`;
 }
 
+let selectedImage = null;
+
+function setSelectedImage(file) {
+  selectedImage = file;
+  imageSelection.hidden = !file;
+  imageSelection.textContent = file ? `已选择：${file.name}` : "";
+}
+
 function clearImage() {
   imageFile.value = "";
-  imageSelection.hidden = true;
+  setSelectedImage(null);
   imageDraft.hidden = true;
 }
 
@@ -337,7 +345,6 @@ async function createChat() {
   active = session_id;
   sessions.unshift({ session_id });
   turns = [];
-  clearImage();
   needsReload = false;
   renderHistory();
   renderTurns();
@@ -377,6 +384,7 @@ newChat.addEventListener("click", async () => {
   let feedback = "";
   try {
     await createChat();
+    clearImage();
     question.value = "";
   } catch (error) {
     feedback = error.code ? error.message : "无法创建对话，请稍后重试";
@@ -435,9 +443,18 @@ async function submitText(content) {
 }
 
 imageFile.addEventListener("change", () => {
-  const file = imageFile.files[0];
-  imageSelection.hidden = !file;
-  imageSelection.textContent = file ? `已选择：${file.name}` : "";
+  setSelectedImage(imageFile.files[0] ?? null);
+  imageDraft.hidden = true;
+});
+
+question.addEventListener("paste", (event) => {
+  if (busy || needsReload) return;
+  const file = Array.from(event.clipboardData?.files ?? [])
+    .find((item) => item.type.startsWith("image/"));
+  if (!file) return;
+  event.preventDefault();
+  imageFile.value = "";
+  setSelectedImage(file);
   imageDraft.hidden = true;
 });
 
@@ -457,7 +474,7 @@ confirmDraft.addEventListener("click", async () => {
 composer.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy || needsReload) return;
-  const file = imageFile.files[0];
+  const file = selectedImage;
   const content = question.value;
   if (!file) {
     if (!content.trim()) return;
@@ -494,7 +511,7 @@ composer.addEventListener("submit", async (event) => {
   draftVerifiedLabel.hidden = !draft.requires_confirmation;
   confirmDraft.textContent = "确认描述并提问";
   imageFile.value = "";
-  imageSelection.hidden = true;
+  setSelectedImage(null);
   question.value = "";
   if (draft.requires_confirmation) {
     status.textContent = "请核对并修改关键条件，再确认提问";
