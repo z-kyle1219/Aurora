@@ -15,6 +15,7 @@ BGE 系列还有个细节：检索时官方推荐给「问题」加一句前缀�
 """
 
 from functools import lru_cache
+from threading import Lock
 
 import numpy as np
 
@@ -22,6 +23,7 @@ import numpy as np
 MODEL_NAME = "BAAI/bge-small-zh-v1.5"
 # BGE 官方推荐的「查询前缀」，只加在用户问题上，不加在文档上
 QUERY_INSTRUCTION = "为这个句子生成表示以用于检索相关文章："
+_encode_lock = Lock()
 
 # 模型从 HuggingFace 下载。有 VPN 走官方 huggingface.co 即可（默认行为）；
 # 无 VPN 时，在终端先执行 `export HF_ENDPOINT=https://hf-mirror.com` 再运行本脚本。
@@ -42,22 +44,22 @@ def encode_passages(texts: list[str]) -> np.ndarray:
     normalize_embeddings=True 表示把每个向量归一化到长度 1，这样后面算
     「余弦相似度」时，直接做点积即可（因为 |a||b|=1，点积 == 余弦值）。
     """
-    model = get_model()
-    vectors = model.encode(
-        texts,
-        normalize_embeddings=True,
-        show_progress_bar=False,
-        convert_to_numpy=True,
-    )
+    with _encode_lock:
+        vectors = get_model().encode(
+            texts,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+            convert_to_numpy=True,
+        )
     return np.asarray(vectors, dtype="float32")
 
 
 def encode_query(text: str) -> np.ndarray:
     """把一条「用户问题」向量化（带查询前缀），返回形状 (维度,) 的向量。"""
-    model = get_model()
-    vector = model.encode(
-        QUERY_INSTRUCTION + text,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-    )
+    with _encode_lock:
+        vector = get_model().encode(
+            QUERY_INSTRUCTION + text,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+        )
     return np.asarray(vector, dtype="float32")

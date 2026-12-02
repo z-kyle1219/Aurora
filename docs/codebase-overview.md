@@ -483,7 +483,7 @@ AST 白名单阻止了任意 Python 代码执行。`calculate_expression()` 现�
 - 单一数学计算工具及 function-calling 回环。
 - 运放输出电压校验警告。
 - 进程内多轮 Session。
-- 本机聊天 HTTP API，支持 SQLite 会话恢复、按开发身份过滤及串行会话操作。
+- 本机聊天 HTTP API，支持 SQLite 会话恢复、按开发身份过滤、跨会话并发和同一会话内的顺序写入。共享的本地 Embedding 模型串行编码。
 - 本机聊天前端，支持多轮问答、历史恢复和常用 Markdown 安全渲染。
 - 多轮问题改写。
 - 固定降级回答。

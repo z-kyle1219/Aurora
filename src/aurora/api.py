@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -107,8 +107,27 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     def chat_page() -> FileResponse:
         return FileResponse(web / "index.html")
 
-    # 同步端点在线程池运行。保持原型的串行访问，覆盖读取、生成及提交。
-    lock = Lock()
+    # 同步端点共享锁表，每个会话单独保护读历史、生成和提交。
+    locks_guard = Lock()
+    session_locks: dict[str, tuple[Lock, int]] = {}
+
+    @contextmanager
+    def session_operation(session_id: str):
+        with locks_guard:
+            current = session_locks.get(session_id)
+            gate, users = current if current else (Lock(), 0)
+            session_locks[session_id] = gate, users + 1
+        try:
+            with gate:
+                yield
+        finally:
+            with locks_guard:
+                _, users = session_locks[session_id]
+                if users == 1:
+                    del session_locks[session_id]
+                else:
+                    session_locks[session_id] = gate, users - 1
+
     sessions = "/api/v1/sessions"
     messages = sessions + "/{session_id}/messages"
     images = sessions + "/{session_id}/images"
@@ -204,13 +223,13 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     @app.post(sessions, status_code=201)
     def create_session() -> dict:
         session_id = str(uuid4())
-        with lock, closing(sqlite3.connect(database)) as db, db:
+        with closing(sqlite3.connect(database)) as db, db:
             db.execute("INSERT INTO sessions VALUES (?, ?, '[]')", (session_id, owner_id))
         return {"session_id": session_id}
 
     @app.get(sessions)
     def list_sessions() -> dict:
-        with lock, closing(sqlite3.connect(database)) as db:
+        with closing(sqlite3.connect(database)) as db:
             rows = db.execute(
                 "SELECT id, history FROM sessions WHERE owner_id = ? ORDER BY rowid DESC",
                 (owner_id,),
@@ -229,7 +248,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
 
     @app.delete(sessions + "/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:
-        with lock, closing(sqlite3.connect(database)) as db, db:
+        with session_operation(session_id), closing(sqlite3.connect(database)) as db, db:
             deleted = db.execute(
                 "DELETE FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
             )
@@ -239,13 +258,14 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
 
     @app.get(messages)
     def get_messages(session_id: str) -> dict:
-        with lock, closing(sqlite3.connect(database)) as db:
+        with closing(sqlite3.connect(database)) as db:
             return {"messages": read_history(db, session_id)}
 
     @app.post(images)
     def inspect_image(session_id: str, body: ImageInput) -> ImageDraft:
-        with lock, closing(sqlite3.connect(database)) as db:
-            read_history(db, session_id)
+        with session_operation(session_id):
+            with closing(sqlite3.connect(database)) as db:
+                read_history(db, session_id)
             require_ready()
             try:
                 draft = vision.extract_circuit(body.image, body.content)
@@ -260,8 +280,9 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
 
     @app.post(messages)
     def send_message(session_id: str, body: MessageInput) -> AssistantReply:
-        with lock, closing(sqlite3.connect(database)) as db, db:
-            session = Session(history=read_history(db, session_id))
+        with session_operation(session_id):
+            with closing(sqlite3.connect(database)) as db:
+                session = Session(history=read_history(db, session_id))
             require_ready()
             try:
                 result = pipeline.run(body.content, store, session=session)
@@ -278,10 +299,11 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                     for hit in result["hits"] or ()
                 ],
             )
-            db.execute(
-                "UPDATE sessions SET history = ? WHERE id = ? AND owner_id = ?",
-                (json.dumps(session.context(), ensure_ascii=False), session_id, owner_id),
-            )
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute(
+                    "UPDATE sessions SET history = ? WHERE id = ? AND owner_id = ?",
+                    (json.dumps(session.context(), ensure_ascii=False), session_id, owner_id),
+                )
         return response
 
     return app

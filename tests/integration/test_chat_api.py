@@ -224,6 +224,47 @@ def test_api_int_004__overlapping_requests_keep_both_turns(tmp_path, monkeypatch
     assert len(request(app, "GET", path)[1]["messages"]) == 4
 
 
+def test_api_int_010__other_sessions_progress_during_generation(tmp_path, monkeypatch, http_request):
+    request = http_request
+    app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
+    sessions = "/api/v1/sessions"
+    first_id = request(app, "POST", sessions)[1]["session_id"]
+    first_path = f"{sessions}/{first_id}/messages"
+    entered, release = Event(), Event()
+
+    def answer(question, store, *, session):
+        assert session.context() == []
+        if question == "A":
+            entered.set()
+            assert release.wait(10)
+        session.add_turn(question, f"回答 {question}")
+        return {"answer": f"回答 {question}", "circuit_type": "concept", "hits": []}
+
+    def use_second_session():
+        assert request(app, "GET", first_path) == (200, {"messages": []})
+        status, created = request(app, "POST", sessions)
+        assert status == 201
+        path = f"{sessions}/{created['session_id']}/messages"
+        assert request(app, "POST", path, {"content": "B"})[0] == 200
+        return path
+
+    monkeypatch.setattr(api.pipeline, "run", answer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(request, app, "POST", first_path, {"content": "A"})
+        try:
+            assert entered.wait(5)
+            second_path = pool.submit(use_second_session).result(timeout=5)
+            assert not first.done()
+        finally:
+            release.set()
+        assert first.result(timeout=5)[0] == 200
+    for path, question in [(first_path, "A"), (second_path, "B")]:
+        assert request(app, "GET", path) == (200, {"messages": [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": f"回答 {question}"},
+        ]})
+
+
 def test_api_int_005__serves_chat_page_and_assets(tmp_path, http_request):
     """API-INT-005：根路由与聊天页面静态资源可访问。"""
     app = api.create_app(tmp_path / "chat.sqlite3", None)

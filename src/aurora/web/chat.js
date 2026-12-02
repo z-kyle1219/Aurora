@@ -24,6 +24,10 @@ let active = null;
 let busy = false;
 let needsReload = false;
 let turns = [];
+let historyLoad = null;
+const cachedHistories = new Map();
+const pendingReplies = new Map();
+const failedReplies = new Map();
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
@@ -226,14 +230,21 @@ function renderMarkdown(text) {
 
 function setBusy(value, message = "") {
   busy = value;
-  status.textContent = message;
-  newChat.disabled = value;
-  send.disabled = value || needsReload;
-  imageFile.disabled = value || needsReload;
-  confirmDraft.disabled = value || needsReload;
-  draftText.readOnly = value;
-  question.readOnly = value;
-  for (const button of [...history.querySelectorAll("button"), ...examples]) button.disabled = value;
+  updateControls(message);
+}
+
+function updateControls(message = "") {
+  const answering = pendingReplies.has(active);
+  const blocked = busy || Boolean(historyLoad) || answering || needsReload;
+  status.textContent = message || (answering ? "Aurora 正在回答…" : "");
+  newChat.disabled = busy;
+  send.disabled = blocked;
+  imageFile.disabled = blocked;
+  confirmDraft.disabled = blocked;
+  draftText.readOnly = blocked;
+  question.readOnly = blocked;
+  for (const button of examples) button.disabled = blocked;
+  renderHistory();
 }
 
 async function request(url, options) {
@@ -291,15 +302,17 @@ function summarize(content) {
 function renderHistory() {
   history.replaceChildren();
   for (const session of sessions) {
-    const title = session.title || "新对话";
+    const pending = pendingReplies.get(session.session_id);
+    const title = session.title || summarize(pending?.content) || "新对话";
     const button = element("button");
     button.append(element("span", "history-title", title));
+    if (pending) button.append(element("span", "history-progress", "回答中"));
     button.disabled = busy;
     button.title = title;
     if (session.session_id === active) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => openChat(session.session_id));
     const remove = element("button", "delete-chat", "删除");
-    remove.disabled = busy;
+    remove.disabled = busy || Boolean(pending);
     remove.setAttribute("aria-label", `删除会话：${title}`);
     remove.addEventListener("click", () => deleteChat(session.session_id));
     const row = element("div", "history-row");
@@ -338,37 +351,57 @@ function renderMessage(turn) {
   return article;
 }
 
-function renderTurns(pending) {
-  welcome.hidden = turns.length > 0 || Boolean(pending);
+function renderTurns() {
+  const pending = pendingReplies.get(active)?.content;
+  welcome.hidden = active !== null || turns.length > 0 || Boolean(pending);
   messages.replaceChildren(...turns.map(renderMessage));
   if (pending) messages.append(renderMessage({ role: "user", content: pending }));
   transcript.scrollTop = transcript.scrollHeight;
 }
 
-function rememberTitle() {
-  const session = sessions.find(({ session_id }) => session_id === active);
-  if (session) session.title = summarize(turns.find(({ role }) => role === "user")?.content);
+function rememberTitle(id = active, history = turns) {
+  const session = sessions.find(({ session_id }) => session_id === id);
+  if (session) session.title = summarize(history.find(({ role }) => role === "user")?.content);
 }
 
 async function openChat(id) {
   if (busy) return;
   toggleMenu(false);
-  setBusy(true, "正在读取对话…");
+  if (active !== id) question.value = "";
+  clearImage();
+  active = id;
+  needsReload = false;
+  const cached = pendingReplies.get(id)?.history ?? cachedHistories.get(id);
+  const load = cached ? null : {};
+  historyLoad = load;
+  turns = cached ?? [];
+  renderTurns();
+  updateControls();
   let feedback = "";
   try {
-    const { messages: saved } = await request(messagePath(id));
-    if (active !== id) question.value = "";
-    clearImage();
-    active = id;
-    needsReload = false;
+    const saved = cached ?? (await request(messagePath(id))).messages;
+    if (active !== id || historyLoad !== load) return;
+    cachedHistories.set(id, saved);
     turns = saved;
+    const failure = failedReplies.get(id);
+    if (failure) {
+      feedback = failure.message;
+      if (failure.restore && saved[failure.offset]?.content !== failure.content) {
+        question.value = failure.content;
+      }
+      failedReplies.delete(id);
+    }
     rememberTitle();
-    renderHistory();
     renderTurns();
   } catch (error) {
+    if (active !== id || historyLoad !== load) return;
+    needsReload = true;
     feedback = error.code ? error.message : "无法读取对话，请稍后重试";
   } finally {
-    setBusy(false, feedback);
+    if (active === id && historyLoad === load) {
+      historyLoad = null;
+      updateControls(feedback);
+    }
   }
 }
 
@@ -377,13 +410,14 @@ async function createChat() {
   active = session_id;
   sessions.unshift({ session_id });
   turns = [];
+  cachedHistories.set(session_id, turns);
   needsReload = false;
   renderHistory();
   renderTurns();
 }
 
 async function deleteChat(id) {
-  if (busy || !window.confirm("删除此会话及其中的全部消息？此操作无法撤销。")) return;
+  if (busy || pendingReplies.has(id) || !window.confirm("删除此会话及其中的全部消息？此操作无法撤销。")) return;
   setBusy(true, "正在删除会话…");
   let feedback = "";
   try {
@@ -396,8 +430,11 @@ async function deleteChat(id) {
     feedback = "该会话已不存在";
   }
   sessions = sessions.filter(({ session_id }) => session_id !== id);
+  failedReplies.delete(id);
+  cachedHistories.delete(id);
   if (active === id) {
     active = null;
+    historyLoad = null;
     turns = [];
     question.value = "";
     clearImage();
@@ -409,21 +446,18 @@ async function deleteChat(id) {
   newChat.focus();
 }
 
-newChat.addEventListener("click", async () => {
+newChat.addEventListener("click", () => {
   if (busy) return;
   toggleMenu(false);
-  setBusy(true, "正在创建对话…");
-  let feedback = "";
-  try {
-    await createChat();
-    clearImage();
-    question.value = "";
-  } catch (error) {
-    feedback = error.code ? error.message : "无法创建对话，请稍后重试";
-  } finally {
-    setBusy(false, feedback);
-    question.focus();
-  }
+  active = null;
+  historyLoad = null;
+  turns = [];
+  needsReload = false;
+  clearImage();
+  question.value = "";
+  renderTurns();
+  updateControls();
+  question.focus();
 });
 
 question.addEventListener("keydown", (event) => {
@@ -432,46 +466,75 @@ question.addEventListener("keydown", (event) => {
   composer.requestSubmit();
 });
 
-async function submitText(content) {
-  if (busy || needsReload || !content.trim()) return;
-  setBusy(true, "Aurora 正在回答…");
+async function submitText(content, { restore = false, onSuccess } = {}) {
+  if (busy || historyLoad || pendingReplies.has(active) || needsReload || !content.trim()) return;
+  if (!active) {
+    setBusy(true);
+    try {
+      await createChat();
+    } catch (error) {
+      if (restore) question.value = content;
+      setBusy(false, error.code ? error.message : "无法创建对话，请稍后重试");
+      return;
+    }
+    busy = false;
+  }
+  const id = active;
+  const pending = { content, history: turns };
+  const offset = turns.length;
+  pendingReplies.set(id, pending);
+  renderTurns();
+  updateControls();
   let feedback = "";
-  let sent = false;
+  let reload = false;
+  let savedTurn = false;
   try {
-    if (!active) await createChat();
-    renderTurns(content);
-    sent = true;
-    const reply = await request(messagePath(active), {
+    const reply = await request(messagePath(id), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content }),
     });
-    turns.push({ role: "user", content }, reply);
+    pending.history.push({ role: "user", content }, reply);
+    savedTurn = true;
   } catch (error) {
     feedback = error.code ? error.message : "请求中断，请重试";
     if (error.code === "service_not_ready") feedback += "，请检查本地课件索引和模型配置";
-    if (sent && !error.code) {
+    if (!error.code) {
       // The answer may have been saved before the connection was interrupted.
       try {
-        const { messages: saved } = await request(messagePath(active));
-        if (saved.length > turns.length) {
-          if (saved[turns.length]?.content === content) question.value = "";
+        const { messages: saved } = await request(messagePath(id));
+        savedTurn = saved[offset]?.content === content;
+        if (saved.length > offset) {
           feedback = "连接中断，已重新读取会话历史";
         }
-        turns = saved;
+        pending.history = saved;
       } catch {
-        needsReload = true;
+        reload = true;
         feedback = "无法确认发送结果，请重新打开当前会话查看历史";
       }
     }
   } finally {
-    rememberTitle();
-    renderHistory();
-    renderTurns();
-    setBusy(false, feedback);
-    question.focus();
+    pendingReplies.delete(id);
+    if (reload) cachedHistories.delete(id);
+    else cachedHistories.set(id, pending.history);
+    rememberTitle(id, pending.history);
+    if (active === id) {
+      turns = pending.history;
+      needsReload = reload;
+      if (restore && !savedTurn) question.value = content;
+      if (savedTurn) onSuccess?.();
+      renderTurns();
+      if (!busy) {
+        updateControls(feedback);
+        question.focus();
+      } else {
+        renderHistory();
+      }
+    } else {
+      if (feedback) failedReplies.set(id, { message: feedback, content, restore, offset });
+      renderHistory();
+    }
   }
-  return !feedback;
 }
 
 imageFile.addEventListener("change", () => {
@@ -480,7 +543,7 @@ imageFile.addEventListener("change", () => {
 });
 
 question.addEventListener("paste", (event) => {
-  if (busy || needsReload) return;
+  if (busy || historyLoad || pendingReplies.has(active) || needsReload) return;
   const file = Array.from(event.clipboardData?.files ?? [])
     .find((item) => item.type.startsWith("image/"));
   if (!file) return;
@@ -494,24 +557,23 @@ byId("dismiss-draft").addEventListener("click", () => { imageDraft.hidden = true
 
 confirmDraft.addEventListener("click", async () => {
   const content = draftText.value.trim();
-  if (!content || busy) return;
+  if (!content || busy || historyLoad || pendingReplies.has(active) || needsReload) return;
   if (!draftVerifiedLabel.hidden && !draftVerified.checked) {
     status.textContent = "请先核对并补全关键条件";
     return;
   }
-  const submitted = await submitText(content);
-  if (submitted) imageDraft.hidden = true;
+  await submitText(content, { onSuccess: () => { imageDraft.hidden = true; } });
 });
 
 composer.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (busy || needsReload) return;
+  if (busy || historyLoad || pendingReplies.has(active) || needsReload) return;
   const file = selectedImage;
   const content = question.value;
   if (!file) {
     if (!content.trim()) return;
     question.value = "";
-    if (!await submitText(content)) question.value = content;
+    await submitText(content, { restore: true });
     return;
   }
   if (file.size > 5 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
@@ -549,7 +611,9 @@ composer.addEventListener("submit", async (event) => {
     status.textContent = "请核对并修改关键条件，再确认提问";
     draftText.focus();
   } else {
-    if (await submitText(draftText.value)) confirmDraft.textContent = "按修改后的描述重新提问";
+    await submitText(draftText.value, {
+      onSuccess: () => { confirmDraft.textContent = "按修改后的描述重新提问"; },
+    });
   }
 });
 
@@ -568,7 +632,7 @@ for (const button of examples) {
 }
 
 async function start() {
-  setBusy(true, "正在读取历史会话…");
+  setBusy(true);
   let feedback = "";
   try {
     ({ sessions } = await request(api));
