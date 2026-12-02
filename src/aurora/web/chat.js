@@ -265,11 +265,35 @@ function messagePath(id) {
 }
 
 let selectedImage = null;
+let previewUrl = null;
 
 function setSelectedImage(file) {
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
   selectedImage = file;
+  imageSelection.replaceChildren();
   imageSelection.hidden = !file;
-  imageSelection.textContent = file ? `已选择：${file.name}` : "";
+  imageSelection.closest(".input-row")?.classList.toggle("has-image", Boolean(file));
+  if (!file) return;
+  previewUrl = URL.createObjectURL(file);
+  const chip = element("div", "attachment");
+  const preview = element("img");
+  preview.src = previewUrl;
+  preview.alt = file.name;
+  preview.title = file.name;
+  const remove = element("button", "attachment-remove", "×");
+  remove.type = "button";
+  remove.setAttribute("aria-label", `移除图片：${file.name}`);
+  remove.addEventListener("click", () => {
+    imageFile.value = "";
+    setSelectedImage(null);
+    imageDraft.hidden = true;
+    question.focus();
+  });
+  chip.append(preview, remove);
+  imageSelection.append(chip);
 }
 
 function clearImage() {
@@ -517,10 +541,10 @@ function startReplyPulse(canvas) {
   };
 }
 
-function createReplyIndicator() {
+function createReplyIndicator(label = "等待回复") {
   const box = element("div", "reply-indicator");
   box.setAttribute("role", "img");
-  box.setAttribute("aria-label", "等待回复");
+  box.setAttribute("aria-label", label);
   let stop = null;
   try {
     const canvas = element("canvas");
@@ -532,6 +556,23 @@ function createReplyIndicator() {
   if (stop) box.classList.add("live");
   else box.replaceChildren();
   return { node: box, stop };
+}
+
+let recognitionPulse = null;
+
+function showRecognitionPulse() {
+  hideRecognitionPulse();
+  const indicator = createReplyIndicator("正在识别电路图");
+  indicator.node.classList.add("composer-pulse");
+  composer.insertBefore(indicator.node, status.nextSibling);
+  recognitionPulse = indicator;
+}
+
+function hideRecognitionPulse() {
+  if (!recognitionPulse) return;
+  if (recognitionPulse.stop) recognitionPulse.stop();
+  recognitionPulse.node.remove();
+  recognitionPulse = null;
 }
 
 function updateChatTitle() {
@@ -775,7 +816,8 @@ composer.addEventListener("submit", async (event) => {
     status.textContent = "请选择不超过 5 MB 的 PNG、JPEG 或 WebP 图片";
     return;
   }
-  setBusy(true, "正在识别电路图…");
+  setBusy(true);
+  showRecognitionPulse();
   let draft;
   try {
     if (!active) await createChat();
@@ -786,9 +828,11 @@ composer.addEventListener("submit", async (event) => {
       body: JSON.stringify({ image, content }),
     });
   } catch (error) {
+    hideRecognitionPulse();
     setBusy(false, error.code ? error.message : "识别失败，请重试");
     return;
   }
+  hideRecognitionPulse();
   setBusy(false);
   const prompt = content.trim() || "请分析这道电路题";
   draftText.value = `学生问题：${prompt}\n根据上传图片提取的电路描述：\n${draft.text}`;

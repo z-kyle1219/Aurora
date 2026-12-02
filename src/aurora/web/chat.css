@@ -298,6 +298,7 @@ form { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 #status:empty { display: none; }
 .input-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 6px;
   padding: 7px 8px;
@@ -305,11 +306,41 @@ form { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
   border-radius: 26px;
   background: var(--raise);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+  transition: border-radius .14s ease, padding .14s ease;
 }
+.input-row.has-image { border-radius: 20px; padding: 10px 10px 8px; }
+.attachments { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 6px; }
+.attachment {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #101010;
+}
+.attachment img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attachment-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, .62);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+}
+.attachment-remove:hover { background: rgba(0, 0, 0, .85); }
+.composer-pulse { margin: 0 0 8px 6px; }
 .attach { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--muted); font-size: 20px; cursor: pointer; }
 .attach:hover { background: #2c2c2c; color: #ececec; }
-#image-selection { color: var(--muted); font-size: 13px; padding: 0 6px 8px; }
-textarea { width: 100%; min-width: 0; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; color: inherit; line-height: 1.5; }
+textarea { width: 100%; min-width: 0; min-height: 46px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; color: inherit; line-height: 1.5; field-sizing: content; }
 .send {
   flex: none;
   display: grid;
