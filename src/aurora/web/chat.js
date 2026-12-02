@@ -17,6 +17,7 @@ const draftVerified = byId("draft-verified");
 const draftVerifiedLabel = byId("draft-verified-label");
 const status = byId("status");
 const menu = byId("menu");
+const chatTitle = byId("chat-title");
 const newChat = byId("new-chat");
 const examples = [...document.querySelectorAll("[data-question]")];
 let sessions = [];
@@ -291,27 +292,21 @@ function toggleMenu(open) {
   menu.setAttribute("aria-expanded", String(open));
 }
 
-const TITLE_LIMIT = 60;
-
-function summarize(content) {
-  const text = String(content ?? "").replace(/\s+/g, " ").trim();
-  if (!text) return null;
-  return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}…` : text;
-}
-
 function renderHistory() {
   history.replaceChildren();
   for (const session of sessions) {
     const pending = pendingReplies.get(session.session_id);
-    const title = session.title || summarize(pending?.content) || "新对话";
+    const title = session.title || "新对话";
     const button = element("button");
     button.append(element("span", "history-title", title));
     if (pending) button.append(element("span", "history-progress", "回答中"));
     button.disabled = busy;
     button.title = title;
     if (session.session_id === active) button.setAttribute("aria-current", "true");
-    button.addEventListener("click", () => openChat(session.session_id));
-    const remove = element("button", "delete-chat", "删除");
+    button.addEventListener("click", () => {
+      openChat(session.session_id).catch((error) => { console.error("打开会话失败", error); });
+    });
+    const remove = element("button", "delete-chat", "×");
     remove.disabled = busy || Boolean(pending);
     remove.setAttribute("aria-label", `删除会话：${title}`);
     remove.addEventListener("click", () => deleteChat(session.session_id));
@@ -526,9 +521,24 @@ function createReplyIndicator() {
   const box = element("div", "reply-indicator");
   box.setAttribute("role", "img");
   box.setAttribute("aria-label", "等待回复");
-  const canvas = element("canvas");
-  box.append(canvas);
-  return { node: box, stop: startReplyPulse(canvas) };
+  let stop = null;
+  try {
+    const canvas = element("canvas");
+    box.append(canvas);
+    stop = startReplyPulse(canvas);
+  } catch {
+    stop = null;
+  }
+  if (stop) box.classList.add("live");
+  else box.replaceChildren();
+  return { node: box, stop };
+}
+
+function updateChatTitle() {
+  if (!chatTitle) return;
+  const session = sessions.find(({ session_id }) => session_id === active);
+  const pending = pendingReplies.get(active)?.content;
+  chatTitle.textContent = session?.title || (active ? "新对话" : "模电助教");
 }
 
 function renderTurns() {
@@ -544,12 +554,8 @@ function renderTurns() {
     stopReplyPulse = indicator.stop;
     messages.append(renderMessage({ role: "user", content: pending }), indicator.node);
   }
+  updateChatTitle();
   transcript.scrollTop = transcript.scrollHeight;
-}
-
-function rememberTitle(id = active, history = turns) {
-  const session = sessions.find(({ session_id }) => session_id === id);
-  if (session) session.title = summarize(history.find(({ role }) => role === "user")?.content);
 }
 
 async function openChat(id) {
@@ -561,9 +567,9 @@ async function openChat(id) {
   needsReload = false;
   const cached = pendingReplies.get(id)?.history ?? cachedHistories.get(id);
   const load = cached ? null : {};
-  historyLoad = load;
   turns = cached ?? [];
   renderTurns();
+  historyLoad = load;
   updateControls();
   let feedback = "";
   try {
@@ -579,7 +585,6 @@ async function openChat(id) {
       }
       failedReplies.delete(id);
     }
-    rememberTitle();
     renderTurns();
   } catch (error) {
     if (active !== id || historyLoad !== load) return;
@@ -682,7 +687,10 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content }),
     });
-    pending.history.push({ role: "user", content }, reply);
+    const { title, ...message } = reply;
+    const session = sessions.find(({ session_id }) => session_id === id);
+    if (session && title) session.title = title;
+    pending.history.push({ role: "user", content }, message);
     savedTurn = true;
   } catch (error) {
     feedback = error.code ? error.message : "请求中断，请重试";
@@ -705,7 +713,6 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
     pendingReplies.delete(id);
     if (reload) cachedHistories.delete(id);
     else cachedHistories.set(id, pending.history);
-    rememberTitle(id, pending.history);
     if (active === id) {
       turns = pending.history;
       needsReload = reload;
@@ -832,4 +839,4 @@ async function start() {
   }
 }
 
-start();
+start().catch((error) => { console.error("Aurora 初始化失败", error); });

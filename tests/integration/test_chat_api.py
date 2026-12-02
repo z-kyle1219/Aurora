@@ -109,7 +109,7 @@ def test_api_int_001__rounds_survive_restart(
     status, result = request(app, "POST", f"{path}/messages", {"content": " 第一问 "})
     assert status == 200
     assert result == {
-        "role": "assistant", "content": "第一轮答案", "circuit_type": "concept",
+        "role": "assistant", "content": "第一轮答案", "circuit_type": "concept", "title": None,
         "retrieval_sources": [
             {"source": hit.chunk.source, "heading": hit.chunk.heading or None}
             for hit in store.search(np.asarray([1.0, 0.0], dtype="float32"))
@@ -117,7 +117,7 @@ def test_api_int_001__rounds_survive_restart(
     }
     app = api.create_app(db, store)
     assert request(app, "GET", "/api/v1/sessions") == (200, {"sessions": [
-        {**created, "title": "第一问"},
+        {**created, "title": None},
     ]})
     assert request(app, "POST", f"{path}/messages", {"content": "为什么？"})[0] == 200
     assert queries == [" 第一问 ", "续问的独立问题"]
@@ -288,31 +288,49 @@ def test_api_int_005__serves_chat_page_and_assets(tmp_path, http_request):
     assert ".message-body pre code" in stylesheet.text
 
 
-def test_api_int_006__session_list_shows_question_summary(tmp_path, http_request):
-    """API-INT-006：列表在打开会话前就给出首条提问摘要，空会话无摘要。"""
+def test_api_int_006__session_title_survives_restart(
+    tmp_path, monkeypatch, http_request, scripted_client_factory, response_factory, message_factory,
+):
     db = tmp_path / "chat.sqlite3"
-    app = api.create_app(db, None)
-    empty = http_request(app, "POST", "/api/v1/sessions")[1]
-    brief = http_request(app, "POST", "/api/v1/sessions")[1]
-    verbose = http_request(app, "POST", "/api/v1/sessions")[1]
-    question = "  反相比例电路的增益怎么算？  "
-    long_question = "反相比例电路" * 15
     with sqlite3.connect(db) as connection:
-        for session, content in ((brief, question), (verbose, long_question)):
-            connection.execute(
-                "UPDATE sessions SET history = ? WHERE id = ?",
-                (json.dumps([
-                    {"role": "user", "content": content},
-                    {"role": "assistant", "content": "答案"},
-                ], ensure_ascii=False), session["session_id"]),
-            )
+        connection.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, owner_id TEXT, history TEXT)")
+        connection.execute("INSERT INTO sessions VALUES ('legacy', 'dev-user', '[]')")
+    fake = scripted_client_factory([response_factory(message_factory(content="「反相放大器增益」"))])
 
-    listed = http_request(app, "GET", "/api/v1/sessions")[1]["sessions"]
-    assert listed == [
-        {"session_id": verbose["session_id"], "title": long_question[:59] + "…"},
-        {"session_id": brief["session_id"], "title": "反相比例电路的增益怎么算？"},
-        {"session_id": empty["session_id"], "title": None},
-    ]
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    def configure_title_client(**options):
+        assert options == {"max_retries": 0}
+        return fake
+
+    monkeypatch.setattr(api.config, "get_client", lambda: nullcontext(
+        SimpleNamespace(with_options=configure_title_client),
+    ))
+
+    def answer(question, store, *, session):
+        session.add_turn(question, "由电阻比决定。")
+        return {"answer": "由电阻比决定。", "circuit_type": "concept", "hits": []}
+
+    monkeypatch.setattr(api.pipeline, "run", answer)
+    store = VectorStore()
+    app = api.create_app(db, store)
+    sessions = "/api/v1/sessions"
+    path = f"{sessions}/legacy/messages"
+    question = "反相比例电路的增益怎么算？"
+    status, reply = http_request(app, "POST", path, {"content": question})
+    assert status == 200 and reply["title"] == "反相放大器增益"
+    app = api.create_app(db, store)
+    assert http_request(app, "GET", sessions) == (200, {"sessions": [
+        {"session_id": "legacy", "title": "反相放大器增益"},
+    ]})
+    assert http_request(app, "POST", path, {"content": "举例"})[1]["title"] == reply["title"]
+    assert fake.last_call["messages"][0]["role"] == "system"
+    assert json.loads(fake.last_call["messages"][1]["content"]) == {
+        "question": question, "answer": "由电阻比决定。",
+    }
+    assert fake.last_call["timeout"] == 3.0
+    fake.assert_exhausted()
 
 
 def test_api_int_007__image_draft_requires_confirmation_without_history(

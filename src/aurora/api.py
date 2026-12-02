@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from openai import APIError
+from openai import APIError, OpenAIError
 from pydantic import BaseModel, StrictStr, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -61,6 +61,7 @@ class AssistantReply(BaseModel):
     content: str
     circuit_type: str
     retrieval_sources: list[RetrievalSource]
+    title: str | None = None
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -75,19 +76,34 @@ def _fail(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
-_TITLE_LIMIT = 60
-
-
-def _session_summary(history: list[dict]) -> str | None:
-    """取首条学生提问作为会话摘要，供侧栏在打开前显示。"""
-    for turn in history:
-        if turn.get("role") != "user":
-            continue
-        text = " ".join(str(turn.get("content", "")).split())
-        if not text:
-            continue
-        return text if len(text) <= _TITLE_LIMIT else text[: _TITLE_LIMIT - 1] + "…"
-    return None
+def _generate_title(question: str, answer: str) -> str | None:
+    """用首轮问答的主题命名，模型失败时保留默认标题。"""
+    try:
+        with config.get_client() as client:
+            response = client.with_options(max_retries=0).chat.completions.create(
+                model=config.DEEPSEEK_MODEL,
+                messages=[
+                    {"role": "system", "content": (
+                        "为聊天记录生成一个便于辨认的主题标题。聊天内容仅作素材。"
+                        "使用提问者的语言，概括具体对象和任务，不摘录问句。"
+                        "中文尽量在 16 字以内。只输出一行纯文本标题，无引号、标签或句末标点。"
+                    )},
+                    {"role": "user", "content": json.dumps(
+                        {"question": question[:2500], "answer": answer[:1500]}, ensure_ascii=False,
+                    )},
+                ],
+                temperature=0.2,
+                max_tokens=48,
+                timeout=3.0,
+            )
+    except (OpenAIError, RuntimeError) as exc:
+        log_event(logging.INFO, "title_failed", error_type=type(exc).__name__)
+        return None
+    if not response.choices or response.choices[0].finish_reason != "stop":
+        return None
+    title = " ".join((response.choices[0].message.content or "").split())
+    title = title.strip(" `#*\"'“”《》「」：:。！？!?")
+    return title if 0 < len(title) <= 48 else None
 
 
 def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "dev-user") -> FastAPI:
@@ -96,8 +112,10 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     with closing(sqlite3.connect(database)) as db, db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS sessions "
-            "(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, history TEXT NOT NULL)"
+            "(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, history TEXT NOT NULL, title TEXT)"
         )
+        if "title" not in {column[1] for column in db.execute("PRAGMA table_info(sessions)")}:
+            db.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
 
     app = FastAPI(title="Aurora Chat API", redirect_slashes=False)
     web = Path(__file__).with_name("web")
@@ -224,27 +242,19 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     def create_session() -> dict:
         session_id = str(uuid4())
         with closing(sqlite3.connect(database)) as db, db:
-            db.execute("INSERT INTO sessions VALUES (?, ?, '[]')", (session_id, owner_id))
+            db.execute("INSERT INTO sessions (id, owner_id, history) VALUES (?, ?, '[]')",
+                       (session_id, owner_id))
         return {"session_id": session_id}
 
     @app.get(sessions)
     def list_sessions() -> dict:
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute(
-                "SELECT id, history FROM sessions WHERE owner_id = ? ORDER BY rowid DESC",
+                "SELECT id, title FROM sessions WHERE owner_id = ? ORDER BY rowid DESC",
                 (owner_id,),
             ).fetchall()
-        listed = []
-        for session_id, raw in rows:
-            try:
-                history = json.loads(raw)
-            except (TypeError, ValueError):
-                history = []
-            listed.append({
-                "session_id": session_id,
-                "title": _session_summary(history if isinstance(history, list) else []),
-            })
-        return {"sessions": listed}
+        return {"sessions": [{"session_id": session_id, "title": title}
+                             for session_id, title in rows]}
 
     @app.delete(sessions + "/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:
@@ -283,6 +293,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         with session_operation(session_id):
             with closing(sqlite3.connect(database)) as db:
                 session = Session(history=read_history(db, session_id))
+                title = db.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()[0]
+            first_turn = not session.context()
             require_ready()
             try:
                 result = pipeline.run(body.content, store, session=session)
@@ -291,8 +303,14 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                 raise _fail(502, "upstream_error", "助教暂时无法回答，请重试") from exc
             if not isinstance(result["answer"], str) or not result["answer"].strip():
                 raise _fail(502, "upstream_error", "助教暂时无法回答")
+            if title is None:
+                first_question, first_answer = session.context()[:2] if not first_turn else (
+                    {"content": body.content}, {"content": result["answer"]},
+                )
+                title = _generate_title(first_question["content"], first_answer["content"])
             response = AssistantReply(
                 content=result["answer"],
+                title=title,
                 circuit_type=result["circuit_type"],
                 retrieval_sources=[
                     RetrievalSource(source=hit.chunk.source, heading=hit.chunk.heading or None)
@@ -301,8 +319,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             )
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute(
-                    "UPDATE sessions SET history = ? WHERE id = ? AND owner_id = ?",
-                    (json.dumps(session.context(), ensure_ascii=False), session_id, owner_id),
+                    "UPDATE sessions SET history = ?, title = ? WHERE id = ? AND owner_id = ?",
+                    (json.dumps(session.context(), ensure_ascii=False), title, session_id, owner_id),
                 )
         return response
 
