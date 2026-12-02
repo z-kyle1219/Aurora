@@ -236,7 +236,7 @@ function setBusy(value, message = "") {
 function updateControls(message = "") {
   const answering = pendingReplies.has(active);
   const blocked = busy || Boolean(historyLoad) || answering || needsReload;
-  status.textContent = message || (answering ? "Aurora 正在回答…" : "");
+  status.textContent = message;
   newChat.disabled = busy;
   send.disabled = blocked;
   imageFile.disabled = blocked;
@@ -351,11 +351,199 @@ function renderMessage(turn) {
   return article;
 }
 
+const PULSE_SIZE = { width: 120, height: 42 };
+let stopReplyPulse = null;
+
+function startReplyPulse(canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const { width, height } = PULSE_SIZE;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const bolts = [];
+  const sparks = [];
+  let time = 0;
+  let spawnIn = 0.35;
+  let last = performance.now();
+  let frameId = 0;
+  let alive = true;
+
+  const smooth = (edge0, edge1, x) => {
+    const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  const waveY = (x) => {
+    const center = height * 0.62;
+    const amplitude = height * 0.26;
+    const period = 58;
+    const phase = ((((x + time * 22) % period) + period) % period) / period;
+    const soft = 0.022;
+    const value = 0.55 * (smooth(0.07 - soft, 0.07 + soft, phase) - smooth(0.19 - soft, 0.19 + soft, phase))
+      + 0.95 * (smooth(0.35 - soft, 0.35 + soft, phase) - smooth(0.55 - soft, 0.55 + soft, phase))
+      + 0.36 * (smooth(0.73 - soft, 0.73 + soft, phase) - smooth(0.84 - soft, 0.84 + soft, phase));
+    return center - value * amplitude;
+  };
+
+  const arc = (x) => {
+    const start = waveY(x);
+    const dir = Math.random() < 0.7 ? -1 : 1;
+    const reach = 5 + Math.random() * 8;
+    const steps = 4;
+    let px = 0;
+    let py = 0;
+    const points = [{ x: 0, y: 0 }];
+    for (let i = 0; i < steps; i += 1) {
+      px += (Math.random() - 0.5) * 5;
+      py += dir * (reach / steps) * (0.7 + Math.random() * 0.7);
+      points.push({ x: px, y: py });
+    }
+    bolts.push({
+      x,
+      y: start,
+      points,
+      age: 0,
+      life: 0.13 + Math.random() * 0.1,
+      seed: Math.random() * 20,
+      color: Math.random() < 0.25 ? "#b6a6ff" : "#dbeaff",
+    });
+    sparks.push({
+      x,
+      y: start,
+      vx: (Math.random() - 0.5) * 40,
+      vy: -Math.random() * 36 - 4,
+      age: 0,
+      life: 0.35 + Math.random() * 0.35,
+    });
+  };
+
+  const trace = () => {
+    ctx.beginPath();
+    const step = 2;
+    for (let x = -step; x <= width + step; x += step) {
+      let y = waveY(x);
+      for (const bolt of bolts) {
+        const distance = Math.abs(x - bolt.x);
+        if (distance < 24) {
+          const decay = Math.exp(-distance / 9) * (1 - bolt.age / bolt.life);
+          y += Math.sin(distance * 0.9 + time * 36 + bolt.seed) * 1.4 * decay;
+        }
+      }
+      if (x === -step) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+  };
+
+  const render = () => {
+    ctx.clearRect(0, 0, width, height);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.shadowColor = "#5f86ff";
+
+    for (const bolt of bolts) {
+      const life = 1 - bolt.age / bolt.life;
+      ctx.globalAlpha = Math.min(1, life * 1.5) * (0.45 + 0.55 * Math.random());
+      ctx.strokeStyle = bolt.color;
+      ctx.lineWidth = 0.9;
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      ctx.moveTo(bolt.x + bolt.points[0].x, bolt.y + bolt.points[0].y);
+      for (let i = 1; i < bolt.points.length; i += 1) {
+        ctx.lineTo(bolt.x + bolt.points[i].x, bolt.y + bolt.points[i].y);
+      }
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = "#d8e8ff";
+    for (const dot of sparks) {
+      ctx.globalAlpha = Math.max(0, 1 - dot.age / dot.life) * 0.85;
+      ctx.beginPath();
+      ctx.arc(dot.x, dot.y, 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.shadowBlur = 7;
+    ctx.globalAlpha = 0.3;
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#5b7dff";
+    trace();
+    ctx.stroke();
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = "#9ac6ff";
+    trace();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = "#f4f9ff";
+    trace();
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.globalCompositeOperation = "source-over";
+  };
+
+  const tick = (now) => {
+    if (!alive) return;
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    time += dt;
+    spawnIn -= dt;
+    for (let i = bolts.length - 1; i >= 0; i -= 1) {
+      if ((bolts[i].age += dt) >= bolts[i].life) bolts.splice(i, 1);
+    }
+    for (let i = sparks.length - 1; i >= 0; i -= 1) {
+      const dot = sparks[i];
+      dot.age += dt;
+      dot.vy += 30 * dt;
+      dot.x += dot.vx * dt;
+      dot.y += dot.vy * dt;
+      if (dot.age >= dot.life) sparks.splice(i, 1);
+    }
+    if (spawnIn <= 0) {
+      spawnIn = 0.35 + Math.random() * 0.55;
+      arc(Math.random() * width);
+    }
+    render();
+    frameId = requestAnimationFrame(tick);
+  };
+
+  if (still) render();
+  else frameId = requestAnimationFrame(tick);
+
+  return () => {
+    alive = false;
+    cancelAnimationFrame(frameId);
+  };
+}
+
+function createReplyIndicator() {
+  const box = element("div", "reply-indicator");
+  box.setAttribute("role", "img");
+  box.setAttribute("aria-label", "等待回复");
+  const canvas = element("canvas");
+  box.append(canvas);
+  return { node: box, stop: startReplyPulse(canvas) };
+}
+
 function renderTurns() {
   const pending = pendingReplies.get(active)?.content;
   welcome.hidden = active !== null || turns.length > 0 || Boolean(pending);
+  if (stopReplyPulse) {
+    stopReplyPulse();
+    stopReplyPulse = null;
+  }
   messages.replaceChildren(...turns.map(renderMessage));
-  if (pending) messages.append(renderMessage({ role: "user", content: pending }));
+  if (pending) {
+    const indicator = createReplyIndicator();
+    stopReplyPulse = indicator.stop;
+    messages.append(renderMessage({ role: "user", content: pending }), indicator.node);
+  }
   transcript.scrollTop = transcript.scrollHeight;
 }
 
