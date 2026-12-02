@@ -23,6 +23,7 @@ const examples = [...document.querySelectorAll("[data-question]")];
 let sessions = [];
 let active = null;
 let busy = false;
+let sendBolt = null;
 let needsReload = false;
 let turns = [];
 let historyLoad = null;
@@ -245,7 +246,14 @@ function updateControls(message = "") {
   draftText.readOnly = blocked;
   question.readOnly = blocked;
   for (const button of examples) button.disabled = blocked;
+  syncSendState();
   renderHistory();
+}
+
+function syncSendState() {
+  const active = Boolean(selectedImage) || question.value.trim().length > 0;
+  if (send) send.classList.toggle("armed", active);
+  if (sendBolt) sendBolt.setArmed(active);
 }
 
 async function request(url, options) {
@@ -276,6 +284,7 @@ function setSelectedImage(file) {
   imageSelection.replaceChildren();
   imageSelection.hidden = !file;
   imageSelection.closest(".input-row")?.classList.toggle("has-image", Boolean(file));
+  syncSendState();
   if (!file) return;
   previewUrl = URL.createObjectURL(file);
   const chip = element("div", "attachment");
@@ -370,7 +379,7 @@ function renderMessage(turn) {
   return article;
 }
 
-const PULSE_SIZE = { width: 120, height: 42 };
+const PULSE_SIZE = { width: 168, height: 58 };
 let stopReplyPulse = null;
 
 function startReplyPulse(canvas) {
@@ -381,6 +390,11 @@ function startReplyPulse(canvas) {
   canvas.width = Math.round(width * dpr);
   canvas.height = Math.round(height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const lineGrad = ctx.createLinearGradient(0, height * 0.2, 0, height * 0.95);
+  lineGrad.addColorStop(0, "#f4faff");
+  lineGrad.addColorStop(0.5, "#a9d1ff");
+  lineGrad.addColorStop(1, "#4a76ff");
 
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const bolts = [];
@@ -397,9 +411,9 @@ function startReplyPulse(canvas) {
   };
 
   const waveY = (x) => {
-    const center = height * 0.62;
-    const amplitude = height * 0.26;
-    const period = 58;
+    const center = height * 0.6;
+    const amplitude = height * 0.25;
+    const period = Math.max(64, width * 0.42);
     const phase = ((((x + time * 22) % period) + period) % period) / period;
     const soft = 0.022;
     const value = 0.55 * (smooth(0.07 - soft, 0.07 + soft, phase) - smooth(0.19 - soft, 0.19 + soft, phase))
@@ -411,7 +425,7 @@ function startReplyPulse(canvas) {
   const arc = (x) => {
     const start = waveY(x);
     const dir = Math.random() < 0.7 ? -1 : 1;
-    const reach = 5 + Math.random() * 8;
+    const reach = 6 + Math.random() * 10;
     const steps = 4;
     let px = 0;
     let py = 0;
@@ -469,7 +483,7 @@ function startReplyPulse(canvas) {
       ctx.globalAlpha = Math.min(1, life * 1.5) * (0.45 + 0.55 * Math.random());
       ctx.strokeStyle = bolt.color;
       ctx.lineWidth = 0.9;
-      ctx.shadowBlur = 5;
+      ctx.shadowBlur = 7;
       ctx.beginPath();
       ctx.moveTo(bolt.x + bolt.points[0].x, bolt.y + bolt.points[0].y);
       for (let i = 1; i < bolt.points.length; i += 1) {
@@ -486,24 +500,47 @@ function startReplyPulse(canvas) {
       ctx.fill();
     }
 
-    ctx.shadowBlur = 7;
-    ctx.globalAlpha = 0.3;
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = "#5b7dff";
+    ctx.shadowColor = "#5f86ff";
+    ctx.shadowBlur = 28;
+    ctx.globalAlpha = 0.1;
+    ctx.lineWidth = 15;
+    ctx.strokeStyle = "#3a68f5";
     trace();
     ctx.stroke();
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 2.4;
-    ctx.strokeStyle = "#9ac6ff";
+    ctx.shadowBlur = 19;
+    ctx.globalAlpha = 0.18;
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = "#4d7dff";
     trace();
     ctx.stroke();
+    ctx.shadowBlur = 12;
+    ctx.globalAlpha = 0.4;
+    ctx.lineWidth = 4.2;
+    ctx.strokeStyle = "#7fb2ff";
+    trace();
+    ctx.stroke();
+    ctx.shadowBlur = 6;
+    ctx.globalAlpha = 0.92;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = lineGrad;
+    trace();
+    ctx.stroke();
+    ctx.shadowBlur = 3;
     ctx.globalAlpha = 1;
-    ctx.lineWidth = 1.1;
-    ctx.strokeStyle = "#f4f9ff";
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#f7fbff";
     trace();
     ctx.stroke();
 
     ctx.shadowBlur = 0;
+    ctx.globalCompositeOperation = "destination-in";
+    const fade = ctx.createLinearGradient(0, 0, width, 0);
+    fade.addColorStop(0, "rgba(0,0,0,0)");
+    fade.addColorStop(0.14, "rgba(0,0,0,1)");
+    fade.addColorStop(0.86, "rgba(0,0,0,1)");
+    fade.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, width, height);
     ctx.globalCompositeOperation = "source-over";
   };
 
@@ -525,7 +562,7 @@ function startReplyPulse(canvas) {
       if (dot.age >= dot.life) sparks.splice(i, 1);
     }
     if (spawnIn <= 0) {
-      spawnIn = 0.35 + Math.random() * 0.55;
+      spawnIn = 0.26 + Math.random() * 0.42;
       arc(Math.random() * width);
     }
     render();
@@ -539,6 +576,171 @@ function startReplyPulse(canvas) {
     alive = false;
     cancelAnimationFrame(frameId);
   };
+}
+
+function startSendBolt(canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const size = 20;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(size * dpr);
+  canvas.height = Math.round(size * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const bolt = [[12.6, 1.5], [7.0, 11.2], [10.1, 11.2], [7.6, 18.5], [13.9, 8.3], [10.4, 8.3]];
+  const arcs = [];
+  let armed = false;
+  let flash = 0;
+  let pulse = 1;
+  let flicker = 1;
+  let arcTimer = 0;
+  let frameId = 0;
+  let running = false;
+  let last = performance.now();
+
+  const body = ctx.createLinearGradient(6, 1, 15, 19);
+  body.addColorStop(0, "#ffffff");
+  body.addColorStop(0.45, "#a9d6ff");
+  body.addColorStop(1, "#2f6bd8");
+
+  const path = () => {
+    ctx.beginPath();
+    ctx.moveTo(bolt[0][0], bolt[0][1]);
+    for (let i = 1; i < bolt.length; i += 1) ctx.lineTo(bolt[i][0], bolt[i][1]);
+    ctx.closePath();
+  };
+
+  const paint = () => {
+    ctx.clearRect(0, 0, size, size);
+
+    if (armed) {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.shadowColor = "#3d7bff";
+      ctx.shadowBlur = 22;
+      ctx.globalAlpha = 0.3 * pulse * flicker;
+      ctx.fillStyle = "#2a5fd0";
+      path();
+      ctx.fill();
+
+      ctx.shadowBlur = 11;
+      ctx.globalAlpha = 0.6 * pulse * flicker;
+      ctx.fillStyle = "#3f7dff";
+      path();
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = armed ? flicker : 0.55;
+    ctx.fillStyle = armed ? body : "#4b5a6d";
+    path();
+    ctx.fill();
+
+    ctx.lineJoin = "bevel";
+    ctx.lineWidth = 0.7;
+    ctx.globalAlpha = armed ? 0.95 * flicker : 0.45;
+    ctx.strokeStyle = armed ? "#ecf6ff" : "rgba(160,176,196,.45)";
+    path();
+    ctx.stroke();
+
+    if (armed && arcs.length) {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.shadowColor = "#4f8dff";
+      ctx.shadowBlur = 7;
+      ctx.lineWidth = 1;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "#eaf4ff";
+      for (const arc of arcs) {
+        ctx.globalAlpha = Math.max(0, 1 - arc.age / arc.life);
+        ctx.beginPath();
+        ctx.moveTo(arc.points[0][0], arc.points[0][1]);
+        for (let i = 1; i < arc.points.length; i += 1) ctx.lineTo(arc.points[i][0], arc.points[i][1]);
+        ctx.stroke();
+      }
+      ctx.shadowBlur = 0;
+      ctx.lineCap = "butt";
+    }
+
+    if (armed && flash > 0) {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = flash * 0.7;
+      ctx.fillStyle = "#ffffff";
+      path();
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  };
+
+  const spawnArc = () => {
+    const origin = bolt[Math.floor(Math.random() * bolt.length)];
+    const dir = Math.random() < 0.55 ? -1 : 1;
+    let x = origin[0];
+    let y = origin[1];
+    const points = [[x, y]];
+    for (let i = 0; i < 4; i += 1) {
+      x += dir * (1.1 + Math.random() * 3.2);
+      y += (Math.random() - 0.5) * 3.4;
+      points.push([x, y]);
+    }
+    arcs.push({ points, age: 0, life: 0.1 + Math.random() * 0.12 });
+  };
+
+  const loop = (now) => {
+    if (!running) return;
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+
+    arcTimer -= dt;
+    if (arcTimer <= 0) {
+      arcTimer = 0.09 + Math.random() * 0.18;
+      spawnArc();
+      if (Math.random() < 0.45) spawnArc();
+      if (Math.random() < 0.2) flash = 1;
+    }
+    for (let i = arcs.length - 1; i >= 0; i -= 1) {
+      if ((arcs[i].age += dt) >= arcs[i].life) arcs.splice(i, 1);
+    }
+    flash = Math.max(0, flash - dt * 4);
+    pulse = 0.9 + 0.1 * Math.sin(now / 190);
+    flicker = 0.72 + 0.28 * Math.sin(now / 48);
+    if (Math.random() < dt * 6) flicker *= 0.8;
+
+    paint();
+    frameId = requestAnimationFrame(loop);
+  };
+
+  const start = () => {
+    if (running || still) return;
+    running = true;
+    last = performance.now();
+    arcTimer = 0;
+    frameId = requestAnimationFrame(loop);
+  };
+
+  const stop = () => {
+    running = false;
+    cancelAnimationFrame(frameId);
+  };
+
+  const setArmed = (value) => {
+    if (armed === value) return;
+    armed = value;
+    flash = value && !still ? 1 : 0;
+    flicker = 1;
+    if (value && !still) {
+      start();
+    } else {
+      stop();
+      arcs.length = 0;
+    }
+    paint();
+  };
+
+  paint();
+  return { setArmed };
 }
 
 function createReplyIndicator(label = "等待回复") {
@@ -699,6 +901,8 @@ question.addEventListener("keydown", (event) => {
   event.preventDefault();
   composer.requestSubmit();
 });
+
+question.addEventListener("input", syncSendState);
 
 async function submitText(content, { restore = false, onSuccess } = {}) {
   if (busy || historyLoad || pendingReplies.has(active) || needsReload || !content.trim()) return;
@@ -866,6 +1070,7 @@ document.addEventListener("keydown", (event) => {
 for (const button of examples) {
   button.addEventListener("click", () => {
     question.value = button.dataset.question;
+    syncSendState();
     question.focus();
   });
 }
@@ -881,6 +1086,13 @@ async function start() {
   } finally {
     setBusy(false, feedback);
   }
+}
+
+if (send) {
+  const canvas = element("canvas");
+  canvas.className = "send-bolt";
+  send.replaceChildren(canvas);
+  sendBolt = startSendBolt(canvas);
 }
 
 start().catch((error) => { console.error("Aurora 初始化失败", error); });

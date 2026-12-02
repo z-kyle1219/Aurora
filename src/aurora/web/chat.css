@@ -223,9 +223,9 @@ h1 { margin: 16px 0 26px; font-size: 27px; font-weight: 600; text-align: center;
 .reply-indicator {
   position: relative;
   display: block;
-  width: 120px;
-  height: 42px;
-  filter: drop-shadow(0 0 5px rgba(122, 168, 255, .38));
+  width: 168px;
+  height: 58px;
+  filter: drop-shadow(0 0 8px rgba(96, 150, 255, .6)) drop-shadow(0 0 20px rgba(70, 120, 255, .38)) drop-shadow(0 0 34px rgba(60, 100, 255, .22));
 }
 .reply-indicator::before {
   content: "";
@@ -233,7 +233,7 @@ h1 { margin: 16px 0 26px; font-size: 27px; font-weight: 600; text-align: center;
   left: 0;
   right: 0;
   top: 50%;
-  height: 16px;
+  height: 22px;
   transform: translateY(-50%);
   background: linear-gradient(90deg, #6ebcff, #d7fbff 55%, #a69bff);
   clip-path: polygon(0 65%, 23% 65%, 23% 22%, 38% 22%, 38% 65%, 52% 65%, 52% 0, 68% 0, 68% 65%, 100% 65%, 100% 78%, 66% 78%, 66% 13%, 54% 13%, 54% 78%, 36% 78%, 36% 35%, 25% 35%, 25% 78%, 0 78%);
@@ -309,6 +309,8 @@ form { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
   transition: border-radius .14s ease, padding .14s ease;
 }
 .input-row.has-image { border-radius: 20px; padding: 10px 10px 8px; }
+.input-row:focus-within { border-color: rgba(255, 255, 255, .24); }
+#question:focus-visible { outline: none; }
 .attachments { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 6px; }
 .attachment {
   position: relative;
@@ -340,22 +342,28 @@ form { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 .composer-pulse { margin: 0 0 8px 6px; }
 .attach { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--muted); font-size: 20px; cursor: pointer; }
 .attach:hover { background: #2c2c2c; color: #ececec; }
-textarea { width: 100%; min-width: 0; min-height: 46px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; color: inherit; line-height: 1.5; field-sizing: content; }
+textarea { flex: 1 1 0; width: auto; min-width: 0; min-height: 46px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; color: inherit; line-height: 1.5; field-sizing: content; }
 .send {
   flex: none;
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  border: 0;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .16);
   border-radius: 50%;
-  background: var(--mint);
-  color: #08211a;
-  font-size: 17px;
-  font-weight: 700;
+  background: #16181a;
+  color: #cfe0ff;
+  transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
-.send:disabled { background: #2f3a36; color: #6f7d78; opacity: 1; }
-.send:hover:not(:disabled) { background: #9df1d6; }
+.send canvas { display: block; width: 20px; height: 20px; }
+.send:hover:not(:disabled) { background: #202327; border-color: rgba(255, 255, 255, .3); }
+.send.armed {
+  background: #17202c;
+  border-color: rgba(120, 180, 255, .5);
+  box-shadow: 0 0 10px rgba(70, 130, 255, .38), inset 0 0 8px rgba(70, 130, 255, .18);
+}
+.send:disabled { background: #15171a; border-color: rgba(255, 255, 255, .07); opacity: .45; }
 
 .image-draft { margin-bottom: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #141414; }
 .draft-heading { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
