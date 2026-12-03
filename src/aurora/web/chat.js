@@ -9,12 +9,6 @@ const question = byId("question");
 const send = byId("send");
 const imageFile = byId("image-file");
 const imageSelection = byId("image-selection");
-const imageDraft = byId("image-draft");
-const draftText = byId("draft-text");
-const draftWarning = byId("draft-warning");
-const confirmDraft = byId("confirm-draft");
-const draftVerified = byId("draft-verified");
-const draftVerifiedLabel = byId("draft-verified-label");
 const status = byId("status");
 const menu = byId("menu");
 const chatTitle = byId("chat-title");
@@ -256,8 +250,7 @@ function updateControls(message = "") {
   newChat.disabled = busy;
   send.disabled = blocked;
   imageFile.disabled = blocked;
-  confirmDraft.disabled = blocked;
-  draftText.readOnly = blocked;
+  for (const button of messages.querySelectorAll(".confirm-description")) button.disabled = blocked;
   question.readOnly = blocked;
   for (const button of examples) button.disabled = blocked;
   syncSendState();
@@ -312,7 +305,6 @@ function setSelectedImage(file) {
   remove.addEventListener("click", () => {
     imageFile.value = "";
     setSelectedImage(null);
-    imageDraft.hidden = true;
     question.focus();
   });
   chip.append(preview, remove);
@@ -322,7 +314,6 @@ function setSelectedImage(file) {
 function clearImage() {
   imageFile.value = "";
   setSelectedImage(null);
-  imageDraft.hidden = true;
 }
 
 function readImage(file) {
@@ -522,9 +513,25 @@ function renderMessage(turn) {
   if (assistant) {
     body.append(renderMarkdown(turn.content));
   } else {
-    body.textContent = turn.content;
+    body.textContent = turn.display_content ?? turn.content;
+    if (turn.image) {
+      const image = element("img", "message-image");
+      image.src = turn.image;
+      image.alt = "上传的电路图片";
+      body.prepend(image);
+    }
   }
   article.append(body);
+  if (turn.kind === "image_description" && !turn.confirmed) {
+    article.append(element("p", "description-instruction",
+      "请核对识别描述。需要更正时，在下方输入框补充，再确认提问。"));
+    const confirm = element("button", "confirm-description", "确认描述并提问");
+    confirm.type = "button";
+    confirm.addEventListener("click", () => {
+      void submitText(question.value, { restore: true, imageId: turn.image_id });
+    });
+    article.append(confirm);
+  }
   if (assistant && turn.retrieval_sources?.length) {
     const details = element("details");
     const list = element("ul");
@@ -918,23 +925,6 @@ function createReplyIndicator(label = "等待回复") {
   return { node: box, stop };
 }
 
-let recognitionPulse = null;
-
-function showRecognitionPulse() {
-  hideRecognitionPulse();
-  const indicator = createReplyIndicator("正在识别电路图");
-  indicator.node.classList.add("composer-pulse");
-  composer.insertBefore(indicator.node, status.nextSibling);
-  recognitionPulse = indicator;
-}
-
-function hideRecognitionPulse() {
-  if (!recognitionPulse) return;
-  if (recognitionPulse.stop) recognitionPulse.stop();
-  recognitionPulse.node.remove();
-  recognitionPulse = null;
-}
-
 function updateChatTitle() {
   if (!chatTitle) return;
   const session = sessions.find(({ session_id }) => session_id === active);
@@ -943,7 +933,7 @@ function updateChatTitle() {
 }
 
 function renderTurns() {
-  const pending = pendingReplies.get(active)?.content;
+  const pending = pendingReplies.get(active);
   welcome.hidden = active !== null || turns.length > 0 || Boolean(pending);
   if (stopReplyPulse) {
     stopReplyPulse();
@@ -951,9 +941,12 @@ function renderTurns() {
   }
   messages.replaceChildren(...turns.map(renderMessage));
   if (pending) {
-    const indicator = createReplyIndicator();
+    const indicator = createReplyIndicator(pending.image ? "正在识别电路图" : "等待回复");
     stopReplyPulse = indicator.stop;
-    messages.append(renderMessage({ role: "user", content: pending }), indicator.node);
+    const turn = pending.image
+      ? { role: "user", content: pending.content, image: pending.image }
+      : { role: "user", content: pending.displayContent ?? pending.content };
+    messages.append(renderMessage(turn), indicator.node);
   }
   updateChatTitle();
   transcript.scrollTop = transcript.scrollHeight;
@@ -1064,8 +1057,8 @@ question.addEventListener("keydown", (event) => {
 
 question.addEventListener("input", syncSendState);
 
-async function submitText(content, { restore = false, onSuccess } = {}) {
-  if (busy || historyLoad || pendingReplies.has(active) || needsReload || !content.trim()) return;
+async function submitText(content, { restore = false, imageId } = {}) {
+  if (busy || historyLoad || pendingReplies.has(active) || needsReload || (!imageId && !content.trim())) return;
   if (!active) {
     setBusy(true);
     try {
@@ -1078,7 +1071,9 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
     busy = false;
   }
   const id = active;
-  const pending = { content, history: turns };
+  const displayContent = imageId ? content.trim() || "确认描述并提问" : content;
+  const pending = { content, displayContent, history: turns };
+  if (imageId) question.value = "";
   const offset = turns.length;
   pendingReplies.set(id, pending);
   renderTurns();
@@ -1090,12 +1085,16 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
     const reply = await request(messagePath(id), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, image_id: imageId }),
     });
     const { title, ...message } = reply;
     const session = sessions.find(({ session_id }) => session_id === id);
     if (session && title) session.title = title;
-    pending.history.push({ role: "user", content }, message);
+    if (imageId) {
+      const description = pending.history.find((turn) => turn.image_id === imageId && turn.kind === "image_description");
+      description.confirmed = true;
+    }
+    pending.history.push({ role: "user", content: displayContent }, message);
     savedTurn = true;
   } catch (error) {
     feedback = error.code ? error.message : "请求中断，请重试";
@@ -1104,7 +1103,7 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
       // The answer may have been saved before the connection was interrupted.
       try {
         const { messages: saved } = await request(messagePath(id));
-        savedTurn = saved[offset]?.content === content;
+        savedTurn = (saved[offset]?.display_content ?? saved[offset]?.content) === displayContent;
         if (saved.length > offset) {
           feedback = "连接中断，已重新读取会话历史";
         }
@@ -1123,7 +1122,6 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
       turns = pending.history;
       needsReload = reload;
       if (restore && !savedTurn) question.value = content;
-      if (savedTurn) onSuccess?.();
       renderTurns();
       if (!busy) {
         updateControls(feedback);
@@ -1140,7 +1138,6 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
 
 imageFile.addEventListener("change", () => {
   setSelectedImage(imageFile.files[0] ?? null);
-  imageDraft.hidden = true;
 });
 
 question.addEventListener("paste", (event) => {
@@ -1151,19 +1148,6 @@ question.addEventListener("paste", (event) => {
   event.preventDefault();
   imageFile.value = "";
   setSelectedImage(file);
-  imageDraft.hidden = true;
-});
-
-byId("dismiss-draft").addEventListener("click", () => { imageDraft.hidden = true; });
-
-confirmDraft.addEventListener("click", async () => {
-  const content = draftText.value.trim();
-  if (!content || busy || historyLoad || pendingReplies.has(active) || needsReload) return;
-  if (!draftVerifiedLabel.hidden && !draftVerified.checked) {
-    status.textContent = "请先核对并补全关键条件";
-    return;
-  }
-  await submitText(content, { onSuccess: () => { imageDraft.hidden = true; } });
 });
 
 composer.addEventListener("submit", async (event) => {
@@ -1182,42 +1166,51 @@ composer.addEventListener("submit", async (event) => {
     return;
   }
   setBusy(true);
-  showRecognitionPulse();
-  let draft;
+  let image;
   try {
+    image = await readImage(file);
     if (!active) await createChat();
-    const image = await readImage(file);
-    draft = await request(`${api}/${encodeURIComponent(active)}/images`, {
+  } catch (error) {
+    setBusy(false, error.code ? error.message : "无法发送图片，请重试");
+    return;
+  }
+  const id = active;
+  const pending = { content, image, history: turns };
+  pendingReplies.set(id, pending);
+  clearImage();
+  question.value = "";
+  renderTurns();
+  setBusy(false);
+  let feedback = "";
+  try {
+    await request(`${api}/${encodeURIComponent(id)}/images`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ image, content }),
     });
   } catch (error) {
-    hideRecognitionPulse();
-    setBusy(false, error.code ? error.message : "识别失败，请重试");
-    return;
+    feedback = error.code ? error.message : "图片请求中断";
   }
-  hideRecognitionPulse();
-  setBusy(false);
-  const prompt = content.trim() || "请分析这道电路题";
-  draftText.value = `学生问题：${prompt}\n根据上传图片提取的电路描述：\n${draft.text}`;
-  draftWarning.textContent = draft.uncertainties.length
-    ? draft.uncertainties.map((item) => `${item.影响解题 ? "需确认" : "留意"}：${item.内容}（${item.原因}）`).join("；")
-    : "";
-  imageDraft.hidden = false;
-  draftVerified.checked = false;
-  draftVerifiedLabel.hidden = !draft.requires_confirmation;
-  confirmDraft.textContent = "确认描述并提问";
-  imageFile.value = "";
-  setSelectedImage(null);
-  question.value = "";
-  if (draft.requires_confirmation) {
-    status.textContent = "请核对并修改关键条件，再确认提问";
-    draftText.focus();
+  let reload = false;
+  try {
+    const { messages: saved } = await request(messagePath(id));
+    if (saved.length > pending.history.length && active !== id) unseenSessions.add(id);
+    pending.history = saved;
+    cachedHistories.set(id, saved);
+  } catch {
+    reload = true;
+    cachedHistories.delete(id);
+    feedback = "无法读取识别结果，请重新打开会话";
+  }
+  pendingReplies.delete(id);
+  if (active === id) {
+    turns = pending.history;
+    needsReload = reload;
+    renderTurns();
+    updateControls(feedback);
   } else {
-    await submitText(draftText.value, {
-      onSuccess: () => { confirmDraft.textContent = "按修改后的描述重新提问"; },
-    });
+    if (feedback) failedReplies.set(id, { message: feedback });
+    renderHistory();
   }
 });
 

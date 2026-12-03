@@ -427,7 +427,6 @@ form { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
   line-height: 1;
 }
 .attachment-remove:hover { background: rgba(0, 0, 0, .85); }
-.composer-pulse { margin: 0 0 8px 6px; }
 .attach { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--muted); font-size: 20px; cursor: pointer; }
 .attach:hover { background: #2c2c2c; color: #ececec; }
 textarea { flex: 1 1 0; width: auto; min-width: 0; min-height: 46px; max-height: 160px; padding: 8px 4px; resize: none; border: 0; background: transparent; color: inherit; line-height: 1.5; field-sizing: content; }
@@ -453,14 +452,9 @@ textarea { flex: 1 1 0; width: auto; min-width: 0; min-height: 46px; max-height:
 }
 .send:disabled { background: #15171a; border-color: rgba(255, 255, 255, .07); opacity: .45; }
 
-.image-draft { margin-bottom: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #141414; }
-.draft-heading { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
-.draft-heading button { border: 0; background: transparent; color: var(--muted); font-size: 20px; }
-#draft-warning { color: #d9b077; font-size: 13px; margin: 6px 0; }
-#draft-text { display: block; width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 10px; background: #1b1b1b; color: inherit; font-size: 14px; }
-#draft-verified-label { display: block; margin-top: 8px; font-size: 13px; color: var(--muted); }
-#draft-verified-label[hidden] { display: none; }
-#confirm-draft { margin-top: 10px; padding: 7px 12px; border: 1px solid #3d5b50; border-radius: 9px; background: #24302b; color: #c9f5e5; font-size: 13px; }
+.message-image { display: block; max-width: 100%; max-height: 420px; object-fit: contain; border-radius: 8px; }
+.description-instruction { margin: 12px 0 0; color: var(--muted); }
+.confirm-description { margin-top: 10px; padding: 7px 12px; border: 1px solid #3d5b50; border-radius: 9px; background: #24302b; color: #c9f5e5; font-size: 13px; }
 
 @media (max-width: 700px) {
   body { grid-template-columns: minmax(0, 1fr); }

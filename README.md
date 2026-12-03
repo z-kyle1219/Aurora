@@ -18,7 +18,7 @@ HTTP 层使用 FastAPI 和 Uvicorn。启动后可打开 [本机 Swagger 文档](
 
 从仓库根目录运行 `uv run python -m aurora.api`，然后打开 [本地聊天页](http://127.0.0.1:8000/)。会话保存在已忽略的 `data/local/chat.sqlite3`。真实提问依赖现有 DeepSeek 配置和 `data/index`，可通过 `GET /ready` 检查启动时的索引及配置状态。路由、请求示例和首版边界见 [API 设计稿](docs/api-design.md)。
 
-聊天页支持上传 PNG、JPEG 或 WebP 电路图（最大 5 MB）。可以用附件按钮选图，也可以把截图直接粘贴到输入框再发送。图片识别需在 `.env` 配置 `VISION_API_KEY`、`VISION_MODEL` 和视觉服务的 `VISION_BASE_URL`；服务须兼容 OpenAI `image_url` 输入。识别结果可编辑，关键连接、极性或参数不清时须先确认；会话只保存最终提交的文字描述，不保存图片。
+聊天页支持上传 PNG、JPEG 或 WebP 电路图（最大 5 MB）。选图或粘贴截图后，点击发送将原图和输入的题目一起放入聊天记录。识别期间可以切换或新建对话。助教在原会话发出识别描述，学生可在普通输入框补充更正，再点击「确认描述并提问」。原图和识别消息在刷新页面或重启服务后可恢复。图片识别需在 `.env` 配置 `VISION_API_KEY`、`VISION_MODEL` 和视觉服务的 `VISION_BASE_URL`，服务须兼容 OpenAI `image_url` 输入。
 
 排查答题失败时，用 `uv run python -m aurora.api --log-level debug` 启动服务。从浏览器网络面板读取失败响应的 `X-Request-ID`，在服务终端查找同一 ID 的日志。默认输出请求和失败摘要，调试级别额外输出失败时的工具参数、结果和校验警告。
 
