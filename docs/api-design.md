@@ -19,6 +19,7 @@
 | `PATCH /api/v1/sessions/{session_id}` | `200`，`{"session_id":"<uuid>","title":"<标题>","pinned":<bool>}` | 重命名或置顶/取消置顶会话 |
 | `POST /api/v1/sessions/{session_id}/messages` | `200`，本轮助教回答 | 提问或追问 |
 | `POST /api/v1/sessions/{session_id}/images` | `200`，识别结果与 `image_id` | 保存图片并识别电路图 |
+| `GET /api/v1/sessions/{session_id}/images/{image_id}` | `200`，原图字节 | 校验会话归属后返回图片和对应的媒体类型 |
 | `GET /api/v1/sessions/{session_id}/messages` | `200`，`{"messages":[...]}` | 按写入顺序读取聊天记录，新会话返回空数组 |
 | `DELETE /api/v1/sessions/{session_id}` | `204` | 删除会话和历史 |
 | `GET /health` | `200`，`{"status":"ok"}` | 检查服务进程能否响应 |
@@ -48,9 +49,12 @@
 
 `circuit_type` 使用现有五类标签 `opamp`、`feedback`、`power`、`concept`、`fallback`。`retrieval_sources` 是从 `hits` 转换的对象数组，每项只含 `source` 和可空的 `heading`。它表示检索命中来源，不能证明回答引用了该片段。内部 `trace`、改写文本、分类理由和相似度不进入公开响应。
 
-普通历史消息包含 `role` 和 `content`。图片消息另含 `kind: "image"`、`image_id` 和图片 data URL `image`。识别描述使用 `kind: "image_description"`，带有相同的 `image_id` 和 `confirmed` 状态。失败消息使用 `kind: "image_error"`。确认产生的用户消息以 `display_content` 记录界面上显示的更正或确认文案。本轮回答的分类和检索来源只在发送响应中提供。
+普通历史消息包含 `role` 和 `content`。图片消息另含 `kind: "image"`、`image_id` 和同源图片读取路径 `image`。识别描述使用 `kind: "image_description"`，带有相同的 `image_id` 和 `confirmed` 状态。失败消息使用 `kind: "image_error"`。确认产生的用户消息以 `display_content` 记录界面上显示的更正或确认文案。本轮回答的分类和检索来源只在发送响应中提供。
 
 ## 3. 状态与写入
+
+- SQLite 的 `sessions` 保存会话元数据并按 `owner_id` 建索引，`messages` 按会话内序号保存消息，`attachments` 保存图片字节、媒体类型和大小。文字提问只查消息数据。删除会话会一并删除消息和附件。
+- 首次启动时，应用在一个事务中迁移旧 `sessions.history`，按原顺序生成序号，将 Base64 原图解码成 BLOB，最后移除旧列。新记录的 `created_at` 为 UTC Unix 毫秒，旧记录时间未知时保留为空。升级前应停止旧服务并备份数据库。
 
 - 持久存储保存会话 ID、`owner_id`、有序的聊天消息、主题标题和置顶时间。每次提问时从已保存的文字问答构造独立的 `Session`，交给 `pipeline.run(content, store, session=session)`。Pipeline 成功后，API 将本轮问答作为一个事务保存，提交成功后才返回 `200`。能力边界提示与空索引提示同样成对保存。
 - 本机使用 FastAPI 和单 worker Uvicorn。不同会话可同时生成。每个会话内的发送、图片识别和删除互斥。先处理发送时，问答保存后再处理删除。先处理删除时，随后的发送返回 `404`。读取历史和创建新会话可在生成时进行，读取只返回已保存的轮次。

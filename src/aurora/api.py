@@ -10,6 +10,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
+from urllib.parse import quote
 from uuid import uuid4
 
 import uvicorn
@@ -22,6 +23,7 @@ from pydantic import BaseModel, StrictStr, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aurora import auth, config, pipeline, vision
+from aurora.chat_storage import append_messages, connect, initialize, now_ms, store_image
 from aurora.diagnostics import log_event, request_id
 from aurora.session import Session
 from aurora.vector_store import VectorStore
@@ -117,16 +119,8 @@ def _generate_title(question: str, answer: str) -> str | None:
 def create_app(database: Path, store: VectorStore | None, *, owner_id: str | None = "dev-user") -> FastAPI:
     """创建本机应用，兼容已有 SQLite 文件。"""
     database.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(database)) as db, db:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS sessions "
-            "(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, history TEXT NOT NULL, title TEXT)"
-        )
-        columns = {column[1] for column in db.execute("PRAGMA table_info(sessions)")}
-        if "title" not in columns:
-            db.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
-        if "pinned_at" not in columns:
-            db.execute("ALTER TABLE sessions ADD COLUMN pinned_at REAL")
+    with closing(connect(database)) as db:
+        initialize(db)
 
     app = FastAPI(title="Aurora Chat API", redirect_slashes=False)
     web = Path(__file__).with_name("web")
@@ -258,19 +252,13 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
         if store is None or not config.DEEPSEEK_API_KEY:
             raise _fail(503, "service_not_ready", "服务尚未就绪")
 
-    def read_history(db: sqlite3.Connection, session_id: str, owner_id: str) -> list[dict]:
+    def session_title(db: sqlite3.Connection, session_id: str, owner_id: str) -> str | None:
         row = db.execute(
-            "SELECT history FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
+            "SELECT title FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
         ).fetchone()
         if row is None:
             raise _fail(404, "session_not_found", "会话不存在或已失效")
-        return json.loads(row[0])
-
-    def save_history(db: sqlite3.Connection, session_id: str, history: list[dict], owner_id: str) -> None:
-        db.execute(
-            "UPDATE sessions SET history = ? WHERE id = ? AND owner_id = ?",
-            (json.dumps(history, ensure_ascii=False), session_id, owner_id),
-        )
+        return row[0]
 
     @app.get("/health")
     def health() -> dict:
@@ -285,8 +273,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     def create_session(owner_id: str = Depends(resolve_owner)) -> dict:
         session_id = str(uuid4())
         with closing(sqlite3.connect(database)) as db, db:
-            db.execute("INSERT INTO sessions (id, owner_id, history) VALUES (?, ?, '[]')",
-                       (session_id, owner_id))
+            db.execute("INSERT INTO sessions (id, owner_id, created_at) VALUES (?, ?, ?)",
+                       (session_id, owner_id, now_ms()))
         return {"session_id": session_id}
 
     @app.get(sessions)
@@ -329,7 +317,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
 
     @app.delete(sessions + "/{session_id}", status_code=204)
     def delete_session(session_id: str, owner_id: str = Depends(resolve_owner)) -> Response:
-        with session_operation(session_id), closing(sqlite3.connect(database)) as db, db:
+        with session_operation(session_id), closing(connect(database)) as db, db:
             deleted = db.execute(
                 "DELETE FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
             )
@@ -340,28 +328,58 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     @app.get(messages)
     def get_messages(session_id: str, owner_id: str = Depends(resolve_owner)) -> dict:
         with closing(sqlite3.connect(database)) as db:
-            return {"messages": read_history(db, session_id, owner_id)}
+            session_title(db, session_id, owner_id)
+            rows = db.execute(
+                "SELECT role, kind, content, attachment_id, display_content, confirmed "
+                "FROM messages WHERE session_id = ? ORDER BY seq", (session_id,),
+            ).fetchall()
+        history = []
+        for role, kind, content, image_id, display_content, confirmed in rows:
+            turn = {"role": role, "content": content}
+            if kind != "text":
+                turn.update(kind=kind, image_id=image_id)
+            if kind == "image":
+                turn["image"] = f"{sessions}/{quote(session_id, safe='')}/images/{quote(image_id, safe='')}"
+            if display_content is not None:
+                turn["display_content"] = display_content
+            if confirmed is not None:
+                turn["confirmed"] = bool(confirmed)
+            history.append(turn)
+        return {"messages": history}
+
+    @app.get(images + "/{image_id}")
+    def get_image(session_id: str, image_id: str, owner_id: str = Depends(resolve_owner)) -> Response:
+        with closing(sqlite3.connect(database)) as db:
+            row = db.execute(
+                "SELECT a.mime_type, a.data FROM attachments a JOIN sessions s ON s.id = a.session_id "
+                "WHERE a.session_id = ? AND a.id = ? AND s.owner_id = ?",
+                (session_id, image_id, owner_id),
+            ).fetchone()
+        if row is None:
+            raise _fail(404, "image_not_found", "图片不存在或已失效")
+        return Response(content=row[1], media_type=row[0], headers={"X-Content-Type-Options": "nosniff"})
 
     @app.post(images)
     def inspect_image(session_id: str, body: ImageInput, owner_id: str = Depends(resolve_owner)) -> ImageDraft:
         with session_operation(session_id):
             try:
-                vision.decode_image(body.image)
+                mime, data = vision.decode_image(body.image)
             except ValueError as exc:
                 raise _fail(422, "invalid_image", str(exc)) from exc
             image_id = uuid4().hex
-            with closing(sqlite3.connect(database)) as db, db:
-                history = read_history(db, session_id, owner_id)
-                history.append({"role": "user", "kind": "image", "image_id": image_id,
-                                "image": body.image, "content": body.content})
-                save_history(db, session_id, history, owner_id)
+            with closing(connect(database)) as db, db:
+                session_title(db, session_id, owner_id)
+                created_at = now_ms()
+                store_image(db, session_id, image_id, mime, data, created_at)
+                append_messages(db, session_id, [{"role": "user", "kind": "image", "image_id": image_id,
+                                                  "content": body.content}], created_at)
             try:
                 draft = vision.extract_circuit(body.image, body.content)
             except (APIError, RuntimeError) as exc:
-                history.append({"role": "assistant", "kind": "image_error", "image_id": image_id,
-                                "content": "电路图识别失败。请重新发送图片。"})
-                with closing(sqlite3.connect(database)) as db, db:
-                    save_history(db, session_id, history, owner_id)
+                with closing(connect(database)) as db, db:
+                    append_messages(db, session_id, [{"role": "assistant", "kind": "image_error",
+                                                      "image_id": image_id,
+                                                      "content": "电路图识别失败。请重新发送图片。"}], now_ms())
                 log_event(logging.WARNING, "image_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "电路图识别失败，请重试") from exc
             issues = "\n".join(
@@ -369,10 +387,10 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
                 for item in draft.uncertainties
             )
             description = draft.text + (f"\n\n**待核对的细节**\n\n{issues}" if issues else "")
-            history.append({"role": "assistant", "kind": "image_description", "image_id": image_id,
-                            "content": description, "confirmed": False})
-            with closing(sqlite3.connect(database)) as db, db:
-                save_history(db, session_id, history, owner_id)
+            with closing(connect(database)) as db, db:
+                append_messages(db, session_id, [{"role": "assistant", "kind": "image_description",
+                                                  "image_id": image_id, "content": description,
+                                                  "confirmed": False}], now_ms())
             log_event(logging.INFO, "image_extracted",
                       requires_confirmation=draft.requires_confirmation)
             return ImageDraft(image_id=image_id, **vars(draft))
@@ -381,25 +399,28 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     def send_message(session_id: str, body: MessageInput, owner_id: str = Depends(resolve_owner)) -> AssistantReply:
         with session_operation(session_id):
             with closing(sqlite3.connect(database)) as db:
-                history = read_history(db, session_id, owner_id)
+                title = session_title(db, session_id, owner_id)
                 session = Session(history=[
-                    {"role": turn["role"], "content": turn["content"]}
-                    for turn in history if "kind" not in turn
+                    {"role": role, "content": content}
+                    for role, content in db.execute(
+                        "SELECT role, content FROM messages WHERE session_id = ? AND kind = 'text' ORDER BY seq",
+                        (session_id,),
+                    )
                 ])
-                title = db.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()[0]
-            content = body.content
-            if body.image_id:
-                description = next((turn for turn in history if turn.get("image_id") == body.image_id
-                                    and turn.get("kind") == "image_description"), None)
-                if description is None or description["confirmed"]:
-                    raise _fail(409, "image_confirmation_unavailable", "这条识别描述已确认或不可用")
-                image = next(turn for turn in history if turn.get("image_id") == body.image_id
-                             and turn.get("kind") == "image")
-                prompt = image["content"].strip() or "请分析这道电路题"
-                content = f"学生问题：{prompt}\n电路图识别描述：\n{description['content']}"
-                if body.content.strip():
-                    content += f"\n学生补充或更正（以此为准）：\n{body.content}"
-                description["confirmed"] = True
+                content = body.content
+                if body.image_id:
+                    image_turns = {kind: (text, confirmed) for kind, text, confirmed in db.execute(
+                        "SELECT kind, content, confirmed FROM messages WHERE session_id = ? "
+                        "AND attachment_id = ? AND kind IN ('image', 'image_description')",
+                        (session_id, body.image_id),
+                    )}
+                    description = image_turns.get("image_description")
+                    if description is None or description[1] or "image" not in image_turns:
+                        raise _fail(409, "image_confirmation_unavailable", "这条识别描述已确认或不可用")
+                    prompt = image_turns["image"][0].strip() or "请分析这道电路题"
+                    content = f"学生问题：{prompt}\n电路图识别描述：\n{description[0]}"
+                    if body.content.strip():
+                        content += f"\n学生补充或更正（以此为准）：\n{body.content}"
             first_turn = not session.context()
             require_ready()
             try:
@@ -426,9 +447,14 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             user_turn, assistant_turn = session.context()[-2:]
             if body.image_id:
                 user_turn = {**user_turn, "display_content": body.content.strip() or "确认描述并提问"}
-            history.extend((user_turn, assistant_turn))
-            with closing(sqlite3.connect(database)) as db, db:
-                save_history(db, session_id, history, owner_id)
+            with closing(connect(database)) as db, db:
+                if body.image_id:
+                    db.execute(
+                        "UPDATE messages SET confirmed = 1 WHERE session_id = ? "
+                        "AND attachment_id = ? AND kind = 'image_description'",
+                        (session_id, body.image_id),
+                    )
+                append_messages(db, session_id, [user_turn, assistant_turn], now_ms())
                 db.execute(
                     "UPDATE sessions SET title = ? WHERE id = ? AND owner_id = ?",
                     (title, session_id, owner_id),

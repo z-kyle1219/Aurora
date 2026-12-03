@@ -333,6 +333,11 @@ def test_api_int_006__session_title_survives_restart(
     with sqlite3.connect(db) as connection:
         connection.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, owner_id TEXT, history TEXT)")
         connection.execute("INSERT INTO sessions VALUES ('legacy', 'dev-user', '[]')")
+        connection.execute("INSERT INTO sessions VALUES ('legacy-image', 'dev-user', ?)", (json.dumps([
+            {"role": "user", "kind": "image", "image_id": "old", "image": IMAGE, "content": "求增益"},
+            {"role": "assistant", "kind": "image_description", "image_id": "old",
+             "content": "反相放大器", "confirmed": True},
+        ]),))
     fake = scripted_client_factory([response_factory(message_factory(content="「反相放大器增益」"))])
 
     from contextlib import nullcontext
@@ -360,8 +365,15 @@ def test_api_int_006__session_title_survives_restart(
     assert status == 200 and reply["title"] == "反相放大器增益"
     app = api.create_app(db, store)
     assert http_request(app, "GET", sessions) == (200, {"sessions": [
+        {"session_id": "legacy-image", "title": None, "pinned": False},
         {"session_id": "legacy", "title": "反相放大器增益", "pinned": False},
     ]})
+    migrated = http_request(app, "GET", f"{sessions}/legacy-image/messages")[1]["messages"]
+    assert [turn["kind"] for turn in migrated] == ["image", "image_description"]
+    assert migrated[1]["confirmed"] is True
+    assert http_request(app, "GET", migrated[0]["image"], raw=True).content == base64.b64decode(
+        IMAGE.split(",", 1)[1],
+    )
     assert http_request(app, "POST", path, {"content": "举例"})[1]["title"] == reply["title"]
     assert fake.last_call["messages"][0]["role"] == "system"
     assert json.loads(fake.last_call["messages"][1]["content"]) == {
@@ -403,7 +415,13 @@ def test_api_int_007__image_description_survives_restart(
         try:
             assert started.wait(5)
             uploading = http_request(app, "GET", f"{path}/messages")[1]["messages"]
-            assert len(uploading) == 1 and uploading[0]["image"] == IMAGE
+            assert len(uploading) == 1
+            original = http_request(app, "GET", uploading[0]["image"], raw=True)
+            assert original.status_code == 200
+            assert original.headers["content-type"] == "image/png"
+            assert original.content == base64.b64decode(IMAGE.split(",", 1)[1])
+            other = api.create_app(tmp_path / "chat.sqlite3", VectorStore(), owner_id="other")
+            assert http_request(other, "GET", uploading[0]["image"])[0] == 404
             assert http_request(app, "POST", "/api/v1/sessions")[0] == 201
         finally:
             release.set()
@@ -416,7 +434,8 @@ def test_api_int_007__image_description_survives_restart(
     assert fake.last_call["messages"][1]["content"][1]["image_url"]["url"] == IMAGE
     restored = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
     saved = http_request(restored, "GET", f"{path}/messages")[1]["messages"]
-    assert saved[0]["image"] == IMAGE
+    assert saved[0]["image"] == f"{path}/images/{draft['image_id']}"
+    assert http_request(restored, "GET", saved[0]["image"], raw=True).content == original.content
     assert saved[0]["content"] == "怎么算？"
     assert saved[1]["image_id"] == draft["image_id"]
     assert saved[1]["confirmed"] is False
@@ -429,8 +448,12 @@ def test_api_int_007__image_description_survives_restart(
     monkeypatch.setattr(vision, "extract_circuit", fail_extraction)
     assert http_request(app, "POST", f"{path}/images", {"image": IMAGE})[0] == 502
     failed = http_request(restored, "GET", f"{path}/messages")[1]["messages"][-2:]
-    assert failed[0]["image"] == IMAGE
+    assert http_request(restored, "GET", failed[0]["image"], raw=True).content == original.content
     assert failed[1]["kind"] == "image_error"
+    assert http_request(restored, "DELETE", path)[0] == 204
+    with sqlite3.connect(tmp_path / "chat.sqlite3") as connection:
+        assert connection.execute("SELECT COUNT(*) FROM attachments").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(*) FROM messages").fetchone() == (0,)
 
 
 def test_api_int_008__confirmed_draft_uses_text_pipeline(tmp_path, monkeypatch, http_request):
