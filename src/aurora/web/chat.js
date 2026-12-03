@@ -510,10 +510,11 @@ function renderMessage(turn) {
     article.append(label);
   }
   const body = element("div", "message-body");
+  const content = assistant ? turn.content : turn.display_content ?? turn.content;
   if (assistant) {
-    body.append(renderMarkdown(turn.content));
+    body.append(renderMarkdown(content));
   } else {
-    body.textContent = turn.display_content ?? turn.content;
+    body.textContent = content;
     if (turn.image) {
       const image = element("img", "message-image");
       image.src = turn.image;
@@ -540,6 +541,31 @@ function renderMessage(turn) {
     }
     details.append(element("summary", "", `检索资料（${turn.retrieval_sources.length}）`), list);
     article.append(details);
+  }
+  if (content.trim()) {
+    const copy = element("button", "message-copy");
+    copy.type = "button";
+    copy.title = "复制";
+    copy.setAttribute("aria-label", "复制");
+    copy.setAttribute("aria-live", "polite");
+    let reset;
+    copy.addEventListener("click", async () => {
+      clearTimeout(reset);
+      let label;
+      try {
+        await navigator.clipboard.writeText(content);
+        label = "已复制";
+      } catch {
+        label = "复制失败";
+      }
+      copy.title = label;
+      copy.setAttribute("aria-label", label);
+      reset = setTimeout(() => {
+        copy.title = "复制";
+        copy.setAttribute("aria-label", "复制");
+      }, 1800);
+    });
+    article.append(copy);
   }
   return article;
 }

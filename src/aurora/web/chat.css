@@ -377,6 +377,32 @@ h1 { margin: 16px 0 26px; font-size: 27px; font-weight: 600; text-align: center;
   background: #262626;
 }
 .message.user .message-body { white-space: pre-wrap; line-height: 1.65; }
+.message-copy {
+  display: block;
+  position: relative;
+  width: 28px;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+.message-copy::before,
+.message-copy::after {
+  content: "";
+  position: absolute;
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+  width: 12px;
+  height: 12px;
+}
+.message-copy::before { top: 6px; left: 11px; }
+.message-copy::after { top: 10px; left: 7px; background: var(--copy-surface, var(--bg)); }
+.message-copy:hover, .message-copy:focus-visible { background: var(--hover); color: #ececec; }
+.message-copy:hover::after, .message-copy:focus-visible::after { background: var(--hover); }
+.message.user .message-copy { margin-left: auto; --copy-surface: #262626; }
 details { margin-top: 12px; font-size: 13px; color: var(--muted); }
 summary { cursor: pointer; }
 details ul { padding-left: 22px; }
