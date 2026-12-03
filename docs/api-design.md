@@ -15,7 +15,8 @@
 | 方法与路径 | 成功响应 | 用途 |
 | --- | --- | --- |
 | `POST /api/v1/sessions` | `201`，`{"session_id":"<uuid>"}` | 创建空会话，由服务端生成 ID |
-| `GET /api/v1/sessions` | `200`，`{"sessions":[{"session_id":"<uuid>","title":"<主题标题>"}]}` | 列出当前用户的会话及其标题 |
+| `GET /api/v1/sessions` | `200`，`{"sessions":[{"session_id":"<uuid>","title":"<主题标题>","pinned":<bool>}]}` | 列出当前用户的会话及其标题，置顶的排在前面 |
+| `PATCH /api/v1/sessions/{session_id}` | `200`，`{"session_id":"<uuid>","title":"<标题>","pinned":<bool>}` | 重命名或置顶/取消置顶会话 |
 | `POST /api/v1/sessions/{session_id}/messages` | `200`，本轮助教回答 | 提问或追问 |
 | `POST /api/v1/sessions/{session_id}/images` | `200`，识别草稿 | 提取电路图，不写会话历史 |
 | `GET /api/v1/sessions/{session_id}/messages` | `200`，`{"messages":[...]}` | 按写入顺序读取文字历史，新会话返回空数组 |
@@ -28,6 +29,8 @@
 图片识别请求为 `{"image":"data:image/png;base64,...","content":"可选的学生问题"}`，支持 PNG、JPEG、WebP，解码后最大 5 MB。返回 `text`（按题干、元件参数、连接关系、电源极性排列）、`uncertainties`（内容、原因、影响解题）和 `requires_confirmation`。前端展示可编辑草稿；关键条件不确定时必须等待学生确认，确认前不调用 Pipeline，也不保存图片或识别草稿。清晰图片可自动把草稿与问题组合后提交文字消息。视觉模型需要单独配置，未配置或响应无效时不提交文字消息。
 
 模型根据首轮问答生成主题标题，并与历史一同保存。未命名的会话返回 `title: null`，下次成功回答时可再次尝试。列表与发送响应都返回 `title`。命名调用禁用 SDK 重试，超时配置为三秒。
+
+学生也可以手动重命名或置顶会话：`PATCH` 的请求体为 `{"title":"..."}` 或 `{"pinned":true}`，可以只传其中一个字段，也可同时传。标题合并连续空白后截到 60 个字符，空字符串表示清除手动命名，下一次成功回答时会重新生成；已经手动命名的会话不会被模型覆盖。置顶会话写在 `pinned_at` 上，列表按置顶时间倒序排在前面，其余仍按创建时间倒序。
 
 成功响应示例。这里走运放计算分支，检索来源为空。
 
@@ -47,7 +50,7 @@
 
 ## 3. 状态与写入
 
-- 持久存储保存会话 ID、`owner_id` 和有序的文字消息。每次提问时从已保存的历史构造独立的 `Session`，交给 `pipeline.run(content, store, session=session)`。Pipeline 成功后，API 将本轮问答作为一个事务保存，提交成功后才返回 `200`。能力边界提示与空索引提示同样成对保存。
+- 持久存储保存会话 ID、`owner_id`、有序的文字消息、主题标题和置顶时间。每次提问时从已保存的历史构造独立的 `Session`，交给 `pipeline.run(content, store, session=session)`。Pipeline 成功后，API 将本轮问答作为一个事务保存，提交成功后才返回 `200`。能力边界提示与空索引提示同样成对保存。
 - 本机使用 FastAPI 和单 worker Uvicorn。不同会话可同时生成。每个会话内的发送、图片识别和删除互斥。先处理发送时，问答保存后再处理删除。先处理删除时，随后的发送返回 `404`。读取历史和创建新会话可在生成时进行，读取只返回已保存的轮次。
 - 显式删除结束聊天会话的生命周期。退出登录只结束访问资格，服务重启后从持久存储读回原会话和历史。
 - 启动时加载一个进程内只读 `VectorStore`。索引无法加载时，`/ready` 和发送接口返回 `503`。成功加载但无内容的索引保留现有降级回答。`/ready` 不调用模型探测上游。

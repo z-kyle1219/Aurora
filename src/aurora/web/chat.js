@@ -30,12 +30,26 @@ let historyLoad = null;
 const cachedHistories = new Map();
 const pendingReplies = new Map();
 const failedReplies = new Map();
+const unseenSessions = new Set();
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (content !== undefined) node.textContent = content;
   return node;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function boltIcon() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "6 0 9 20");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M12.6 1.5 L7 11.2 L10.1 11.2 L7.6 18.5 L13.9 8.3 L10.4 8.3 Z");
+  svg.append(path);
+  return svg;
 }
 
 function appendMath(parent, source, original, displayMode = false) {
@@ -326,27 +340,171 @@ function toggleMenu(open) {
 }
 
 function renderHistory() {
+  closeSessionMenu();
   history.replaceChildren();
   for (const session of sessions) {
     const pending = pendingReplies.get(session.session_id);
     const title = session.title || "新对话";
     const button = element("button");
     button.append(element("span", "history-title", title));
-    if (pending) button.append(element("span", "history-progress", "回答中"));
     button.disabled = busy;
     button.title = title;
     if (session.session_id === active) button.setAttribute("aria-current", "true");
     button.addEventListener("click", () => {
       openChat(session.session_id).catch((error) => { console.error("打开会话失败", error); });
     });
-    const remove = element("button", "delete-chat", "×");
-    remove.disabled = busy || Boolean(pending);
-    remove.setAttribute("aria-label", `删除会话：${title}`);
-    remove.addEventListener("click", () => deleteChat(session.session_id));
+    const more = element("button", "history-more");
+    more.type = "button";
+    more.append(boltIcon());
+    more.disabled = busy;
+    more.setAttribute("aria-label", `会话操作：${title}`);
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    more.classList.toggle("live", Boolean(pending));
+    more.classList.toggle("lit", !pending && unseenSessions.has(session.session_id));
+    more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openSessionMenu(session, more);
+    });
     const row = element("div", "history-row");
-    row.append(button, remove);
+    row.dataset.sessionId = session.session_id;
+    row.append(button, more);
     history.append(row);
   }
+}
+
+let sessionMenu = null;
+let sessionMenuOwner = null;
+let sessionMenuCleanup = null;
+
+function closeSessionMenu() {
+  if (sessionMenu) sessionMenu.remove();
+  sessionMenu = null;
+  sessionMenuOwner = null;
+  if (sessionMenuCleanup) {
+    sessionMenuCleanup();
+    sessionMenuCleanup = null;
+  }
+}
+
+function openSessionMenu(session, anchor) {
+  if (sessionMenuOwner === session.session_id) {
+    closeSessionMenu();
+    return;
+  }
+  closeSessionMenu();
+  sessionMenuOwner = session.session_id;
+
+  const menu = element("div", "session-menu");
+  menu.setAttribute("role", "menu");
+
+  const addItem = (label, danger, run) => {
+    const item = element("button", danger ? "session-menu-item danger" : "session-menu-item", label);
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    item.addEventListener("click", () => {
+      closeSessionMenu();
+      run();
+    });
+    menu.append(item);
+  };
+
+  addItem("重命名", false, () => startRename(session));
+  addItem(session.pinned ? "取消置顶" : "置顶", false, () => togglePinned(session));
+  menu.append(element("div", "session-menu-sep"));
+  addItem("删除", true, () => deleteChat(session.session_id));
+
+  anchor.setAttribute("aria-expanded", "true");
+  document.body.append(menu);
+
+  const rect = anchor.getBoundingClientRect();
+  const width = menu.offsetWidth || 168;
+  menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+  menu.style.left = `${Math.round(Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
+
+  const onPointer = (event) => {
+    if (menu.contains(event.target) || anchor.contains(event.target)) return;
+    closeSessionMenu();
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape") closeSessionMenu();
+  };
+  const onScroll = () => closeSessionMenu();
+  document.addEventListener("pointerdown", onPointer, true);
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("scroll", onScroll, true);
+
+  sessionMenuCleanup = () => {
+    document.removeEventListener("pointerdown", onPointer, true);
+    document.removeEventListener("keydown", onKey);
+    window.removeEventListener("scroll", onScroll, true);
+    anchor.setAttribute("aria-expanded", "false");
+  };
+  sessionMenu = menu;
+}
+
+function patchSession(id, body) {
+  return request(`${api}/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function startRename(session) {
+  const row = history.querySelector(`[data-session-id="${session.session_id}"]`);
+  const titleButton = row?.querySelector("button");
+  if (!titleButton) return;
+
+  const input = element("input", "history-rename");
+  input.value = session.title || "";
+  input.maxLength = 60;
+  input.setAttribute("aria-label", "重命名会话");
+  titleButton.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let settled = false;
+  const finish = async (commit) => {
+    if (settled) return;
+    settled = true;
+    const value = input.value.trim();
+    if (!commit || !value || value === session.title) {
+      renderHistory();
+      return;
+    }
+    try {
+      await patchSession(session.session_id, { title: value });
+      session.title = value;
+    } catch (error) {
+      status.textContent = error.code ? error.message : "重命名失败，请重试";
+    }
+    renderHistory();
+  };
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => { finish(true); });
+}
+
+async function togglePinned(session) {
+  if (busy) return;
+  try {
+    await patchSession(session.session_id, { pinned: !session.pinned });
+    const data = await request(api);
+    sessions = data.sessions ?? [];
+  } catch (error) {
+    status.textContent = error.code ? error.message : "置顶失败，请重试";
+    return;
+  }
+  renderHistory();
 }
 
 function renderMessage(turn) {
@@ -806,6 +964,7 @@ async function openChat(id) {
   toggleMenu(false);
   if (active !== id) question.value = "";
   clearImage();
+  unseenSessions.delete(id);
   active = id;
   needsReload = false;
   const cached = pendingReplies.get(id)?.history ?? cachedHistories.get(id);
@@ -868,6 +1027,7 @@ async function deleteChat(id) {
   sessions = sessions.filter(({ session_id }) => session_id !== id);
   failedReplies.delete(id);
   cachedHistories.delete(id);
+  unseenSessions.delete(id);
   if (active === id) {
     active = null;
     historyLoad = null;
@@ -956,6 +1116,7 @@ async function submitText(content, { restore = false, onSuccess } = {}) {
     }
   } finally {
     pendingReplies.delete(id);
+    if (savedTurn) unseenSessions.add(id);
     if (reload) cachedHistories.delete(id);
     else cachedHistories.set(id, pending.history);
     if (active === id) {

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
@@ -26,6 +27,7 @@ from aurora.session import Session
 from aurora.vector_store import VectorStore
 
 _MAX_BODY = 65536
+_TITLE_MAX = 60
 _LOG = logging.getLogger(__name__)
 
 
@@ -43,6 +45,11 @@ class MessageInput(BaseModel):
 class ImageInput(BaseModel):
     image: StrictStr
     content: StrictStr = ""
+
+
+class SessionUpdate(BaseModel):
+    title: StrictStr | None = None
+    pinned: bool | None = None
 
 
 class ImageDraft(BaseModel):
@@ -114,8 +121,11 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             "CREATE TABLE IF NOT EXISTS sessions "
             "(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, history TEXT NOT NULL, title TEXT)"
         )
-        if "title" not in {column[1] for column in db.execute("PRAGMA table_info(sessions)")}:
+        columns = {column[1] for column in db.execute("PRAGMA table_info(sessions)")}
+        if "title" not in columns:
             db.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
+        if "pinned_at" not in columns:
+            db.execute("ALTER TABLE sessions ADD COLUMN pinned_at REAL")
 
     app = FastAPI(title="Aurora Chat API", redirect_slashes=False)
     web = Path(__file__).with_name("web")
@@ -250,11 +260,39 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     def list_sessions() -> dict:
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute(
-                "SELECT id, title FROM sessions WHERE owner_id = ? ORDER BY rowid DESC",
+                "SELECT id, title, pinned_at FROM sessions WHERE owner_id = ? "
+                "ORDER BY pinned_at IS NULL, COALESCE(pinned_at, 0) DESC, rowid DESC",
                 (owner_id,),
             ).fetchall()
-        return {"sessions": [{"session_id": session_id, "title": title}
-                             for session_id, title in rows]}
+        return {"sessions": [
+            {"session_id": session_id, "title": title, "pinned": pinned_at is not None}
+            for session_id, title, pinned_at in rows
+        ]}
+
+    @app.patch(sessions + "/{session_id}")
+    def update_session(session_id: str, body: SessionUpdate) -> dict:
+        """重命名或置顶会话；空标题表示清除手动命名。"""
+        with session_operation(session_id), closing(sqlite3.connect(database)) as db, db:
+            row = db.execute(
+                "SELECT title, pinned_at FROM sessions WHERE id = ? AND owner_id = ?",
+                (session_id, owner_id),
+            ).fetchone()
+            if row is None:
+                raise _fail(404, "session_not_found", "会话不存在或已失效")
+            title, pinned_at = row
+            if body.title is not None:
+                title = " ".join(body.title.split())[:_TITLE_MAX] or None
+                db.execute(
+                    "UPDATE sessions SET title = ? WHERE id = ? AND owner_id = ?",
+                    (title, session_id, owner_id),
+                )
+            if body.pinned is not None:
+                pinned_at = time.time() if body.pinned else None
+                db.execute(
+                    "UPDATE sessions SET pinned_at = ? WHERE id = ? AND owner_id = ?",
+                    (pinned_at, session_id, owner_id),
+                )
+        return {"session_id": session_id, "title": title, "pinned": pinned_at is not None}
 
     @app.delete(sessions + "/{session_id}", status_code=204)
     def delete_session(session_id: str) -> Response:
