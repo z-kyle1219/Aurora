@@ -403,7 +403,7 @@ function openSessionMenu(session, anchor) {
   addItem("重命名", false, () => startRename(session));
   addItem(session.pinned ? "取消置顶" : "置顶", false, () => togglePinned(session));
   menu.append(element("div", "session-menu-sep"));
-  addItem("删除", true, () => deleteChat(session.session_id));
+  addItem("删除", true, () => confirmDeleteChat(session, anchor));
 
   anchor.setAttribute("aria-expanded", "true");
   document.body.append(menu);
@@ -1030,8 +1030,21 @@ async function createChat() {
   renderTurns();
 }
 
+function confirmDeleteChat(session, anchor) {
+  if (busy || pendingReplies.has(session.session_id)) return;
+  const dialog = byId("delete-dialog");
+  byId("delete-description").textContent =
+    `这将永久删除“${session.title || "新对话"}”。此操作无法撤销。`;
+  dialog.returnValue = "";
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue === "delete") void deleteChat(session.session_id);
+    else anchor.focus();
+  }, { once: true });
+  dialog.showModal();
+}
+
 async function deleteChat(id) {
-  if (busy || pendingReplies.has(id) || !window.confirm("删除此会话及其中的全部消息？此操作无法撤销。")) return;
+  if (busy || pendingReplies.has(id)) return;
   setBusy(true, "正在删除会话…");
   let feedback = "";
   try {

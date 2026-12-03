@@ -255,6 +255,38 @@ nav .history-more.lit::after { animation: bolt-spark 3.2s steps(1, end) infinite
 .session-menu-item.danger { color: #ff9f97; }
 .session-menu-sep { height: 1px; margin: 5px 7px; background: rgba(255, 255, 255, .08); }
 
+.delete-dialog {
+  width: min(460px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid #505050;
+  border-radius: 22px;
+  background: #2f2f2f;
+  color: #ececec;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .4);
+}
+.delete-dialog::backdrop { background: rgba(0, 0, 0, .58); }
+.delete-dialog form { width: auto; padding: 0; }
+.delete-dialog h2 { margin: 0 32px 8px 0; font-size: 22px; }
+.delete-dialog p { margin: 0; color: #b5b5b5; overflow-wrap: anywhere; }
+.delete-dialog .delete-attachments { margin-top: 12px; font-size: 14px; }
+.delete-dialog button { border: 0; }
+.delete-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: transparent;
+  color: #ccc;
+  font-size: 22px;
+}
+.delete-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.delete-actions button { padding: 7px 16px; border-radius: 999px; background: #3d3d3d; }
+.delete-actions .delete-confirm { background: #523635; color: #ff8982; }
+.delete-close:hover, .delete-actions button:hover { background: #494949; }
+.delete-actions .delete-confirm:hover { background: #663e3d; }
+
 .account {
   display: flex;
   align-items: center;

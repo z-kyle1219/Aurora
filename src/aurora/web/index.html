@@ -58,5 +58,17 @@
       </div>
     </form>
   </main>
+  <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <form method="dialog">
+      <h2 id="delete-title">删除聊天？</h2>
+      <button class="delete-close" value="cancel" aria-label="关闭">×</button>
+      <p id="delete-description"></p>
+      <p class="delete-attachments">此聊天中的上传图片也会一并删除。</p>
+      <div class="delete-actions">
+        <button value="cancel" autofocus>取消</button>
+        <button class="delete-confirm" value="delete">删除聊天</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
