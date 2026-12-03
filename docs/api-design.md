@@ -18,15 +18,17 @@
 | `GET /api/v1/sessions` | `200`，`{"sessions":[{"session_id":"<uuid>","title":"<主题标题>","pinned":<bool>}]}` | 列出当前用户的会话及其标题，置顶的排在前面 |
 | `PATCH /api/v1/sessions/{session_id}` | `200`，`{"session_id":"<uuid>","title":"<标题>","pinned":<bool>}` | 重命名或置顶/取消置顶会话 |
 | `POST /api/v1/sessions/{session_id}/messages` | `200`，本轮助教回答 | 提问或追问 |
-| `POST /api/v1/sessions/{session_id}/images` | `200`，识别草稿 | 提取电路图，不写会话历史 |
-| `GET /api/v1/sessions/{session_id}/messages` | `200`，`{"messages":[...]}` | 按写入顺序读取文字历史，新会话返回空数组 |
+| `POST /api/v1/sessions/{session_id}/images` | `200`，识别结果与 `image_id` | 保存图片并识别电路图 |
+| `GET /api/v1/sessions/{session_id}/messages` | `200`，`{"messages":[...]}` | 按写入顺序读取聊天记录，新会话返回空数组 |
 | `DELETE /api/v1/sessions/{session_id}` | `204` | 删除会话和历史 |
 | `GET /health` | `200`，`{"status":"ok"}` | 检查服务进程能否响应 |
 | `GET /ready` | `200`，`{"status":"ready"}` | 检查本地索引和服务配置的初始化状态 |
 
 发送消息的请求体为 `{"content":"那把 R1 换成 20k 呢？"}`。`content` 必须是字符串且去除首尾空白后非空。校验通过后，原始文本进入 Pipeline 和会话历史。
 
-图片识别请求为 `{"image":"data:image/png;base64,...","content":"可选的学生问题"}`，支持 PNG、JPEG、WebP，解码后最大 5 MB。返回 `text`（按题干、元件参数、连接关系、电源极性排列）、`uncertainties`（内容、原因、影响解题）和 `requires_confirmation`。前端展示可编辑草稿；关键条件不确定时必须等待学生确认，确认前不调用 Pipeline，也不保存图片或识别草稿。清晰图片可自动把草稿与问题组合后提交文字消息。视觉模型需要单独配置，未配置或响应无效时不提交文字消息。
+图片识别请求为 `{"image":"data:image/png;base64,...","content":"可选的学生问题"}`，支持 PNG、JPEG、WebP，解码后最大 5 MB。返回 `image_id`、`text`、`uncertainties` 和表示存在关键歧义的 `requires_confirmation`。有效图片和附言在识别前写入历史，识别完成后追加描述，视觉服务失败时追加失败提示。
+
+确认描述仍使用消息接口，请求体为 `{"image_id":"…","content":"可选的更正"}`。API 组合原问题、识别描述及以学生更正为准的补充文字，再调用 Pipeline。成功时同一事务保存完整问答并标记已确认。已确认或不可用的描述返回 `409`。
 
 模型根据首轮问答生成主题标题，并与历史一同保存。未命名的会话返回 `title: null`，下次成功回答时可再次尝试。列表与发送响应都返回 `title`。命名调用禁用 SDK 重试，超时配置为三秒。
 
@@ -46,11 +48,11 @@
 
 `circuit_type` 使用现有五类标签 `opamp`、`feedback`、`power`、`concept`、`fallback`。`retrieval_sources` 是从 `hits` 转换的对象数组，每项只含 `source` 和可空的 `heading`。它表示检索命中来源，不能证明回答引用了该片段。内部 `trace`、改写文本、分类理由和相似度不进入公开响应。
 
-历史中的每条消息只有 `role` 和 `content`，例如 `{"role":"user","content":"那把 R1 换成 20k 呢？"}`。现有 `Session` 只保存纯文本，因此刷新后的历史可以恢复问答文字，本轮返回的分类和检索来源只在发送响应中提供。
+普通历史消息包含 `role` 和 `content`。图片消息另含 `kind: "image"`、`image_id` 和图片 data URL `image`。识别描述使用 `kind: "image_description"`，带有相同的 `image_id` 和 `confirmed` 状态。失败消息使用 `kind: "image_error"`。确认产生的用户消息以 `display_content` 记录界面上显示的更正或确认文案。本轮回答的分类和检索来源只在发送响应中提供。
 
 ## 3. 状态与写入
 
-- 持久存储保存会话 ID、`owner_id`、有序的文字消息、主题标题和置顶时间。每次提问时从已保存的历史构造独立的 `Session`，交给 `pipeline.run(content, store, session=session)`。Pipeline 成功后，API 将本轮问答作为一个事务保存，提交成功后才返回 `200`。能力边界提示与空索引提示同样成对保存。
+- 持久存储保存会话 ID、`owner_id`、有序的聊天消息、主题标题和置顶时间。每次提问时从已保存的文字问答构造独立的 `Session`，交给 `pipeline.run(content, store, session=session)`。Pipeline 成功后，API 将本轮问答作为一个事务保存，提交成功后才返回 `200`。能力边界提示与空索引提示同样成对保存。
 - 本机使用 FastAPI 和单 worker Uvicorn。不同会话可同时生成。每个会话内的发送、图片识别和删除互斥。先处理发送时，问答保存后再处理删除。先处理删除时，随后的发送返回 `404`。读取历史和创建新会话可在生成时进行，读取只返回已保存的轮次。
 - 显式删除结束聊天会话的生命周期。退出登录只结束访问资格，服务重启后从持久存储读回原会话和历史。
 - 启动时加载一个进程内只读 `VectorStore`。索引无法加载时，`/ready` 和发送接口返回 `503`。成功加载但无内容的索引保留现有降级回答。`/ready` 不调用模型探测上游。

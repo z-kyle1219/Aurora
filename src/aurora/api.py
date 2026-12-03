@@ -18,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from openai import APIError, OpenAIError
-from pydantic import BaseModel, StrictStr, field_validator
+from pydantic import BaseModel, StrictStr, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aurora import config, pipeline, vision
@@ -33,13 +33,13 @@ _LOG = logging.getLogger(__name__)
 
 class MessageInput(BaseModel):
     content: StrictStr
+    image_id: StrictStr | None = None
 
-    @field_validator("content")
-    @classmethod
-    def require_text(cls, value: str) -> str:
-        if not value.strip():
+    @model_validator(mode="after")
+    def require_text(self):
+        if not self.content.strip() and not self.image_id:
             raise ValueError("请输入有效的消息文本")
-        return value
+        return self
 
 
 class ImageInput(BaseModel):
@@ -53,6 +53,7 @@ class SessionUpdate(BaseModel):
 
 
 class ImageDraft(BaseModel):
+    image_id: str
     text: str
     uncertainties: list[dict[str, str | bool]]
     requires_confirmation: bool
@@ -239,6 +240,12 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             raise _fail(404, "session_not_found", "会话不存在或已失效")
         return json.loads(row[0])
 
+    def save_history(db: sqlite3.Connection, session_id: str, history: list[dict]) -> None:
+        db.execute(
+            "UPDATE sessions SET history = ? WHERE id = ? AND owner_id = ?",
+            (json.dumps(history, ensure_ascii=False), session_id, owner_id),
+        )
+
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok"}
@@ -312,30 +319,65 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     @app.post(images)
     def inspect_image(session_id: str, body: ImageInput) -> ImageDraft:
         with session_operation(session_id):
-            with closing(sqlite3.connect(database)) as db:
-                read_history(db, session_id)
-            require_ready()
             try:
-                draft = vision.extract_circuit(body.image, body.content)
+                vision.decode_image(body.image)
             except ValueError as exc:
                 raise _fail(422, "invalid_image", str(exc)) from exc
+            image_id = uuid4().hex
+            with closing(sqlite3.connect(database)) as db, db:
+                history = read_history(db, session_id)
+                history.append({"role": "user", "kind": "image", "image_id": image_id,
+                                "image": body.image, "content": body.content})
+                save_history(db, session_id, history)
+            try:
+                draft = vision.extract_circuit(body.image, body.content)
             except (APIError, RuntimeError) as exc:
+                history.append({"role": "assistant", "kind": "image_error", "image_id": image_id,
+                                "content": "电路图识别失败。请重新发送图片。"})
+                with closing(sqlite3.connect(database)) as db, db:
+                    save_history(db, session_id, history)
                 log_event(logging.WARNING, "image_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "电路图识别失败，请重试") from exc
+            issues = "\n".join(
+                f"- {'需确认' if item['影响解题'] else '留意'}：{item['内容']}（{item['原因']}）"
+                for item in draft.uncertainties
+            )
+            description = draft.text + (f"\n\n**待核对的细节**\n\n{issues}" if issues else "")
+            history.append({"role": "assistant", "kind": "image_description", "image_id": image_id,
+                            "content": description, "confirmed": False})
+            with closing(sqlite3.connect(database)) as db, db:
+                save_history(db, session_id, history)
             log_event(logging.INFO, "image_extracted",
                       requires_confirmation=draft.requires_confirmation)
-            return ImageDraft(**vars(draft))
+            return ImageDraft(image_id=image_id, **vars(draft))
 
     @app.post(messages)
     def send_message(session_id: str, body: MessageInput) -> AssistantReply:
         with session_operation(session_id):
             with closing(sqlite3.connect(database)) as db:
-                session = Session(history=read_history(db, session_id))
+                history = read_history(db, session_id)
+                session = Session(history=[
+                    {"role": turn["role"], "content": turn["content"]}
+                    for turn in history if "kind" not in turn
+                ])
                 title = db.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()[0]
+            content = body.content
+            if body.image_id:
+                description = next((turn for turn in history if turn.get("image_id") == body.image_id
+                                    and turn.get("kind") == "image_description"), None)
+                if description is None or description["confirmed"]:
+                    raise _fail(409, "image_confirmation_unavailable", "这条识别描述已确认或不可用")
+                image = next(turn for turn in history if turn.get("image_id") == body.image_id
+                             and turn.get("kind") == "image")
+                prompt = image["content"].strip() or "请分析这道电路题"
+                content = f"学生问题：{prompt}\n电路图识别描述：\n{description['content']}"
+                if body.content.strip():
+                    content += f"\n学生补充或更正（以此为准）：\n{body.content}"
+                description["confirmed"] = True
             first_turn = not session.context()
             require_ready()
             try:
-                result = pipeline.run(body.content, store, session=session)
+                result = pipeline.run(content, store, session=session)
             except (APIError, RuntimeError) as exc:
                 log_event(logging.WARNING, "answer_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "助教暂时无法回答，请重试") from exc
@@ -343,7 +385,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                 raise _fail(502, "upstream_error", "助教暂时无法回答")
             if title is None:
                 first_question, first_answer = session.context()[:2] if not first_turn else (
-                    {"content": body.content}, {"content": result["answer"]},
+                    {"content": content}, {"content": result["answer"]},
                 )
                 title = _generate_title(first_question["content"], first_answer["content"])
             response = AssistantReply(
@@ -355,10 +397,15 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                     for hit in result["hits"] or ()
                 ],
             )
+            user_turn, assistant_turn = session.context()[-2:]
+            if body.image_id:
+                user_turn = {**user_turn, "display_content": body.content.strip() or "确认描述并提问"}
+            history.extend((user_turn, assistant_turn))
             with closing(sqlite3.connect(database)) as db, db:
+                save_history(db, session_id, history)
                 db.execute(
-                    "UPDATE sessions SET history = ?, title = ? WHERE id = ? AND owner_id = ?",
-                    (json.dumps(session.context(), ensure_ascii=False), title, session_id, owner_id),
+                    "UPDATE sessions SET title = ? WHERE id = ? AND owner_id = ?",
+                    (title, session_id, owner_id),
                 )
         return response
 

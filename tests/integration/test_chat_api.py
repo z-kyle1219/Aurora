@@ -117,7 +117,7 @@ def test_api_int_001__rounds_survive_restart(
     }
     app = api.create_app(db, store)
     assert request(app, "GET", "/api/v1/sessions") == (200, {"sessions": [
-        {**created, "title": None},
+        {**created, "title": None, "pinned": False},
     ]})
     assert request(app, "POST", f"{path}/messages", {"content": "为什么？"})[0] == 200
     assert queries == [" 第一问 ", "续问的独立问题"]
@@ -322,7 +322,7 @@ def test_api_int_006__session_title_survives_restart(
     assert status == 200 and reply["title"] == "反相放大器增益"
     app = api.create_app(db, store)
     assert http_request(app, "GET", sessions) == (200, {"sessions": [
-        {"session_id": "legacy", "title": "反相放大器增益"},
+        {"session_id": "legacy", "title": "反相放大器增益", "pinned": False},
     ]})
     assert http_request(app, "POST", path, {"content": "举例"})[1]["title"] == reply["title"]
     assert fake.last_call["messages"][0]["role"] == "system"
@@ -333,12 +333,12 @@ def test_api_int_006__session_title_survives_restart(
     fake.assert_exhausted()
 
 
-def test_api_int_007__image_draft_requires_confirmation_without_history(
+def test_api_int_007__image_description_survives_restart(
     tmp_path, monkeypatch, http_request, scripted_client_factory, response_factory, message_factory,
 ):
-    """API-INT-007：图片校验、视觉请求和关键歧义均不写会话。"""
+    """API-INT-007：图片校验、视觉请求与原图及识别消息恢复。"""
     fake = scripted_client_factory([response_factory(message_factory(content=json.dumps({
-        "题干": "求输出电压", "元件参数": ["R1=10kΩ"],
+        "题干": "求输出电压uo_1", "元件参数": ["R1=10kΩ"],
         "连接关系": "运放输入端连接看不清", "电源极性": "±15V",
         "不确定项": [{"内容": "反相输入端连接", "原因": "线条遮挡", "影响解题": True}],
     }, ensure_ascii=False)))])
@@ -350,32 +350,77 @@ def test_api_int_007__image_draft_requires_confirmation_without_history(
     path = f"/api/v1/sessions/{session_id}"
     assert http_request(app, "POST", f"{path}/images", {"image": "data:image/png;base64,abcd"})[0] == 422
     assert fake.call_count == 0
-    status, draft = http_request(app, "POST", f"{path}/images", {"image": IMAGE, "content": "怎么算？"})
+    started, release = Event(), Event()
+    extract = vision.extract_circuit
+
+    def delayed_extract(image, question):
+        started.set()
+        assert release.wait(5)
+        return extract(image, question)
+
+    monkeypatch.setattr(vision, "extract_circuit", delayed_extract)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(http_request, app, "POST", f"{path}/images",
+                                  {"image": IMAGE, "content": "怎么算？"})
+        try:
+            assert started.wait(5)
+            uploading = http_request(app, "GET", f"{path}/messages")[1]["messages"]
+            assert len(uploading) == 1 and uploading[0]["image"] == IMAGE
+            assert http_request(app, "POST", "/api/v1/sessions")[0] == 201
+        finally:
+            release.set()
+        status, draft = pending.result(timeout=5)
     assert status == 200
     assert draft["requires_confirmation"] is True
     assert "R1=10kΩ" in draft["text"]
+    assert "输出电压$uo_{1}$" in draft["text"]
     assert fake.last_call["model"] == "vision-test"
     assert fake.last_call["messages"][1]["content"][1]["image_url"]["url"] == IMAGE
-    assert http_request(app, "GET", f"{path}/messages") == (200, {"messages": []})
+    restored = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
+    saved = http_request(restored, "GET", f"{path}/messages")[1]["messages"]
+    assert saved[0]["image"] == IMAGE
+    assert saved[0]["content"] == "怎么算？"
+    assert saved[1]["image_id"] == draft["image_id"]
+    assert saved[1]["confirmed"] is False
+    assert "R1=10kΩ" in saved[1]["content"]
     fake.assert_exhausted()
+
+    def fail_extraction(image, question):
+        raise RuntimeError("invalid vision response")
+
+    monkeypatch.setattr(vision, "extract_circuit", fail_extraction)
+    assert http_request(app, "POST", f"{path}/images", {"image": IMAGE})[0] == 502
+    failed = http_request(restored, "GET", f"{path}/messages")[1]["messages"][-2:]
+    assert failed[0]["image"] == IMAGE
+    assert failed[1]["kind"] == "image_error"
 
 
 def test_api_int_008__confirmed_draft_uses_text_pipeline(tmp_path, monkeypatch, http_request):
     """API-INT-008：确认后的描述沿原文字链路成对写回。"""
     app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
     session_id = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
-    path = f"/api/v1/sessions/{session_id}/messages"
+    path = f"/api/v1/sessions/{session_id}"
     seen = []
 
     def answer(question, store, *, session):
-        seen.append(question)
+        seen.append((question, session.context().copy()))
         session.add_turn(question, "计算结果")
         return {"answer": "计算结果", "circuit_type": "opamp", "hits": []}
 
     monkeypatch.setattr(api.pipeline, "run", answer)
-    content = "学生问题：求输出\n根据上传图片提取的电路描述：\n连接关系：R1 接反相端"
-    assert http_request(app, "POST", path, {"content": content})[0] == 200
-    assert seen == [content]
-    assert http_request(app, "GET", path)[1]["messages"] == [
-        {"role": "user", "content": content}, {"role": "assistant", "content": "计算结果"},
+    monkeypatch.setattr(vision, "extract_circuit",
+                        lambda image, question: vision.Extraction("连接关系：R1 接反相端", [], False))
+    status, draft = http_request(app, "POST", f"{path}/images", {"image": IMAGE, "content": "求输出"})
+    assert status == 200 and not seen
+    correction = "更正：R1 接同相端"
+    body = {"content": correction, "image_id": draft["image_id"]}
+    assert http_request(app, "POST", f"{path}/messages", body)[0] == 200
+    content = "学生问题：求输出\n电路图识别描述：\n连接关系：R1 接反相端\n学生补充或更正（以此为准）：\n" + correction
+    assert seen == [(content, [])]
+    saved = http_request(app, "GET", f"{path}/messages")[1]["messages"]
+    assert saved[1]["confirmed"] is True
+    assert saved[2:] == [
+        {"role": "user", "content": content, "display_content": correction},
+        {"role": "assistant", "content": "计算结果"},
     ]
+    assert http_request(app, "POST", f"{path}/messages", body)[0] == 409
