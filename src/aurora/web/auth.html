@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aurora · 账号</title>
+  <link rel="stylesheet" href="/assets/chat.css">
+  <script type="module" src="/assets/auth.js"></script>
+</head>
+<body class="auth-page">
+  <main class="auth-panel">
+    <div class="brand"><span class="avatar" aria-hidden="true"><i></i><b></b></span>Aurora</div>
+    <h1 id="auth-heading">登录</h1>
+    <form id="auth-form" method="post">
+      <label for="nickname">昵称</label>
+      <input id="nickname" name="nickname" autocomplete="username" required maxlength="32">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="128">
+      <p id="auth-status" role="status"></p>
+      <button type="submit">登录</button>
+    </form>
+    <a id="auth-switch" href="/register">注册账号</a>
+  </main>
+</body>
+</html>

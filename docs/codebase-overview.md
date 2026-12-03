@@ -16,7 +16,7 @@
 
 Aurora 是一个面向《模拟电子技术》课程的命令行智能助教原型。它将用户问题分类后分派到不同处理链路：数值计算题进入 Tool Use，知识问答进入 RAG，超出课程范围的问题进入固定降级回答。
 
-当前核心编排入口是 `aurora.pipeline.run()`。本机聊天服务使用 FastAPI 和 Uvicorn，根路由提供同源聊天页面，会话保存在 SQLite。完整 Pipeline 也可由 demo 和评测脚本调用。登录尚未接入。
+当前核心编排入口是 `aurora.pipeline.run()`。本机聊天服务使用 FastAPI 和 Uvicorn，根路由提供同源聊天页面。账号、登录态和聊天会话保存在 SQLite，HTTP 层按账号隔离会话。完整 Pipeline 也可由 demo 和评测脚本调用。
 
 需要注意，`scripts/chat_loop.py` 仍调用早期的 `aurora.companion_v0.ask_stream()`。该交互脚本只把历史消息直接发送给模型，不经过当前的上下文改写、Router、RAG、Tool Use 或 `Session`。因此，“命令行可交互聊天”和“完整智能体 Pipeline”目前是两条不同入口。
 
@@ -483,7 +483,7 @@ AST 白名单阻止了任意 Python 代码执行。`calculate_expression()` 现�
 - 单一数学计算工具及 function-calling 回环。
 - 运放输出电压校验警告。
 - 进程内多轮 Session。
-- 本机聊天 HTTP API，支持 SQLite 会话恢复、按开发身份过滤、跨会话并发和同一会话内的顺序写入。共享的本地 Embedding 模型串行编码。
+- 本机聊天 HTTP API，支持 SQLite 会话恢复、按账号过滤、跨会话并发和同一会话内的顺序写入。共享的本地 Embedding 模型串行编码。
 - 本机聊天前端，支持多轮问答、历史恢复和常用 Markdown 安全渲染。
 - 多轮问题改写。
 - 固定降级回答。
@@ -492,7 +492,7 @@ AST 白名单阻止了任意 Python 代码执行。`calculate_expression()` 现�
 
 ### 未实现
 
-- 多人登录。
+- 对外部署的账号服务。
 - 完整 Pipeline 的流式输出。
 - 跨进程会话并发管理。
 - 统一结构化日志、监控和显式调用重试策略。

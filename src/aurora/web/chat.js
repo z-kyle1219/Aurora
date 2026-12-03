@@ -265,6 +265,7 @@ function syncSendState() {
 
 async function request(url, options) {
   const response = await fetch(url, options);
+  if (response.status === 401) window.location.replace("/login");
   if (response.status === 204) return;
   const body = await response.json();
   if (!response.ok) {
@@ -1270,16 +1271,49 @@ for (const button of examples) {
 
 async function start() {
   setBusy(true);
-  let feedback = "";
+  let feedback = "无法加载登录信息，刷新页面可重试";
   try {
+    const account = await request("/api/v1/auth/me");
+    byId("account-name").textContent = account.nickname;
+    byId("logout").hidden = false;
+    feedback = "无法加载历史会话，刷新页面可重试";
     ({ sessions } = await request(api));
     renderHistory();
-  } catch {
-    feedback = "无法加载历史会话，刷新页面可重试";
+    feedback = "";
+  } catch (error) {
+    if (error.code) feedback = error.message;
   } finally {
     setBusy(false, feedback);
   }
 }
+
+const logoutDialog = byId("logout-dialog");
+const logoutStatus = byId("logout-status");
+const logoutConfirm = byId("logout-confirm");
+const logoutCancel = byId("logout-cancel");
+
+byId("logout").addEventListener("click", () => {
+  byId("logout-nickname").textContent = byId("account-name").textContent;
+  logoutStatus.textContent = "";
+  logoutDialog.showModal();
+});
+logoutCancel.addEventListener("click", () => logoutDialog.close());
+logoutDialog.addEventListener("cancel", (event) => {
+  if (logoutConfirm.disabled) event.preventDefault();
+});
+logoutConfirm.addEventListener("click", async () => {
+  logoutConfirm.disabled = true;
+  logoutCancel.disabled = true;
+  logoutStatus.textContent = "";
+  try {
+    await request("/api/v1/auth/logout", { method: "POST" });
+    window.location.replace("/login");
+  } catch (error) {
+    logoutStatus.textContent = error.code ? error.message : "退出失败，请重试";
+    logoutConfirm.disabled = false;
+    logoutCancel.disabled = false;
+  }
+});
 
 if (send) {
   const canvas = element("canvas");

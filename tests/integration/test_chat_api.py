@@ -19,6 +19,44 @@ from aurora.vector_store import VectorStore
 IMAGE = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nexample").decode("ascii")
 
 
+def test_api_int_011__account_login_and_session_isolation(tmp_path, http_request):
+    app = api.create_app(tmp_path / "chat.sqlite3", VectorStore(), owner_id=None)
+    sessions = "/api/v1/sessions"
+    auth = "/api/v1/auth"
+    assert http_request(app, "GET", "/", raw=True).history[0].headers["location"] == "/login"
+    assert http_request(app, "GET", sessions) == (
+        401, {"error": {"code": "authentication_required", "message": "请先登录"}},
+    )
+    alice = {"nickname": "测试甲", "password": "test-password"}
+    response = http_request(app, "POST", f"{auth}/register", alice, raw=True)
+    assert response.status_code == 201
+    assert "httponly" in response.headers["set-cookie"].lower()
+    cookie = response.headers["set-cookie"].split(";", 1)[0]
+    assert http_request(app, "POST", f"{auth}/register", alice)[0] == 409
+    sid = http_request(app, "POST", sessions, cookie=cookie)[1]["session_id"]
+    other = http_request(app, "POST", f"{auth}/register",
+                         {**alice, "nickname": "测试乙"}, raw=True)
+    other_cookie = other.headers["set-cookie"].split(";", 1)[0]
+    path = f"{sessions}/{sid}"
+    assert http_request(app, "GET", sessions, cookie=other_cookie) == (200, {"sessions": []})
+    assert http_request(app, "GET", f"{path}/messages", cookie=other_cookie)[0] == 404
+    assert http_request(app, "DELETE", path, cookie=other_cookie)[0] == 404
+    assert http_request(app, "POST", f"{auth}/logout", cookie=cookie)[0] == 204
+    assert http_request(app, "GET", sessions, cookie=cookie)[0] == 401
+    for credentials in ({**alice, "nickname": "未注册"}, {**alice, "password": "wrong"}):
+        assert http_request(app, "POST", f"{auth}/login", credentials) == (
+            401, {"error": {"code": "invalid_credentials", "message": "昵称或密码错误"}},
+        )
+    for action in ("register", "login"):
+        assert http_request(app, "POST", f"{auth}/{action}", {"nickname": "测试甲"}) == (
+            422, {"error": {"code": "invalid_credentials", "message": "请输入有效的昵称和密码"}},
+        )
+    response = http_request(app, "POST", f"{auth}/login", alice, raw=True)
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"].split(";", 1)[0]
+    assert http_request(app, "GET", f"{path}/messages", cookie=cookie) == (200, {"messages": []})
+
+
 def test_api_int_009__request_id_links_agent_failure_trace(
     tmp_path, monkeypatch, http_request, caplog,
     scripted_client_factory, response_factory, message_factory, tool_call_factory,
@@ -279,7 +317,7 @@ def test_api_int_005__serves_chat_page_and_assets(tmp_path, http_request):
     assert script.status_code == 200
     assert "javascript" in script.headers["content-type"]
     assert "function renderMarkdown(text)" in script.text
-    assert "body.append(renderMarkdown(turn.content))" in script.text
+    assert "body.append(renderMarkdown(content))" in script.text
 
     stylesheet = http_request(app, "GET", "/assets/chat.css", raw=True)
     assert stylesheet.status_code == 200

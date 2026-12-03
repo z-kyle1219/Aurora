@@ -15,6 +15,76 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 312px minmax(0, 1fr); background: var(--bg); }
+.auth-page { display: grid; grid-template-columns: 1fr; place-items: center; padding: 20px; background: #090909; color: #fafafa; }
+.auth-page .auth-panel {
+  display: block;
+  width: min(100%, 400px);
+  padding: 28px;
+  border: 1px solid #383838;
+  border-radius: 8px;
+  background: #141414;
+  animation: auth-enter 320ms cubic-bezier(.2, .75, .25, 1) both;
+}
+@keyframes auth-enter {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.auth-panel .brand { padding: 0; }
+.auth-panel h1 { text-align: left; margin: 24px 0 16px; }
+.auth-panel form { display: grid; gap: 10px; width: 100%; padding: 0; }
+.auth-panel input { width: 100%; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raise); color: inherit; font: inherit; }
+.auth-panel button {
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #fafafa;
+  color: #101010;
+  transition: transform 360ms cubic-bezier(.22, 1.65, .45, 1);
+}
+.auth-panel button:active:not(:disabled) { transform: scale(.94); transition-duration: 90ms; }
+.auth-panel a { display: inline-block; margin-top: 14px; color: #eee; }
+.auth-panel :focus-visible { outline-color: #fff; }
+#auth-status { margin: 0; color: #ddd; }
+#auth-status:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .auth-page .auth-panel { animation: none; }
+  .auth-panel button { transition: none; }
+  .auth-panel button:active:not(:disabled) { transform: none; }
+}
+.logout { margin-left: auto; border: 0; border-radius: 6px; background: var(--raise); }
+.logout-dialog {
+  width: min(420px, calc(100% - 32px));
+  padding: 24px;
+  border: 1px solid #303030;
+  border-radius: 16px;
+  background: #090909;
+  color: #ececec;
+  text-align: center;
+}
+.logout-dialog::backdrop { background: rgba(0, 0, 0, .72); }
+.logout-dialog h2 { margin: 0 0 18px; font-size: 22px; }
+.logout-account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #343434;
+  border-radius: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.logout-dialog p { margin: 16px 0; color: #bbb; font-size: 14px; }
+#logout-status:empty { display: none; }
+.logout-dialog button {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border: 1px solid #3a3a3a;
+  border-radius: 999px;
+  background: #1a1a1a;
+}
+#logout-confirm { background: #ededed; color: #101010; }
 button, textarea { font: inherit; }
 button { color: inherit; cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }

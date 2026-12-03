@@ -13,15 +13,15 @@ from time import perf_counter
 from uuid import uuid4
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from openai import APIError, OpenAIError
 from pydantic import BaseModel, StrictStr, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from aurora import config, pipeline, vision
+from aurora import auth, config, pipeline, vision
 from aurora.diagnostics import log_event, request_id
 from aurora.session import Session
 from aurora.vector_store import VectorStore
@@ -114,7 +114,7 @@ def _generate_title(question: str, answer: str) -> str | None:
     return title if 0 < len(title) <= 48 else None
 
 
-def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "dev-user") -> FastAPI:
+def create_app(database: Path, store: VectorStore | None, *, owner_id: str | None = "dev-user") -> FastAPI:
     """创建本机应用，兼容已有 SQLite 文件。"""
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database)) as db, db:
@@ -131,9 +131,24 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
     app = FastAPI(title="Aurora Chat API", redirect_slashes=False)
     web = Path(__file__).with_name("web")
     app.mount("/assets", StaticFiles(directory=web), name="assets")
+    app.include_router(auth.create_auth_router(database, owner_id))
+
+    def resolve_owner(request: Request) -> str:
+        return auth.current_account(request, database, owner_id)[0]
+
+    @app.get("/login", include_in_schema=False)
+    @app.get("/register", include_in_schema=False)
+    def account_page() -> FileResponse:
+        return FileResponse(web / "auth.html")
 
     @app.get("/", include_in_schema=False)
-    def chat_page() -> FileResponse:
+    def chat_page(request: Request) -> Response:
+        try:
+            resolve_owner(request)
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                return RedirectResponse("/login")
+            raise
         return FileResponse(web / "index.html")
 
     # 同步端点共享锁表，每个会话单独保护读历史、生成和提交。
@@ -189,6 +204,15 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         ):
             return _error(403, "local_access_only", "仅允许本机同源访问")
         if request.method == "POST" and re.fullmatch(
+            r"/api/v1/auth/(?:register|login)", request.url.path,
+        ):
+            mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            length = request.headers.get("content-length", "")
+            if mime != "application/json" or not re.fullmatch(r"[0-9]{1,5}", length) or not (
+                0 < int(length) <= 8192
+            ):
+                return _error(422, "invalid_credentials", "请输入有效的昵称和密码")
+        if request.method == "POST" and re.fullmatch(
             r"/api/v1/sessions/[^/]+/messages", request.url.path,
         ):
             mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -210,6 +234,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path in {"/api/v1/auth/register", "/api/v1/auth/login"}:
+            return _error(422, "invalid_credentials", "请输入有效的昵称和密码")
         return _error(422, "invalid_request", "请输入有效的消息文本")
 
     @app.exception_handler(StarletteHTTPException)
@@ -232,7 +258,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         if store is None or not config.DEEPSEEK_API_KEY:
             raise _fail(503, "service_not_ready", "服务尚未就绪")
 
-    def read_history(db: sqlite3.Connection, session_id: str) -> list[dict]:
+    def read_history(db: sqlite3.Connection, session_id: str, owner_id: str) -> list[dict]:
         row = db.execute(
             "SELECT history FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
         ).fetchone()
@@ -240,7 +266,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             raise _fail(404, "session_not_found", "会话不存在或已失效")
         return json.loads(row[0])
 
-    def save_history(db: sqlite3.Connection, session_id: str, history: list[dict]) -> None:
+    def save_history(db: sqlite3.Connection, session_id: str, history: list[dict], owner_id: str) -> None:
         db.execute(
             "UPDATE sessions SET history = ? WHERE id = ? AND owner_id = ?",
             (json.dumps(history, ensure_ascii=False), session_id, owner_id),
@@ -256,7 +282,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         return {"status": "ready"}
 
     @app.post(sessions, status_code=201)
-    def create_session() -> dict:
+    def create_session(owner_id: str = Depends(resolve_owner)) -> dict:
         session_id = str(uuid4())
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("INSERT INTO sessions (id, owner_id, history) VALUES (?, ?, '[]')",
@@ -264,7 +290,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         return {"session_id": session_id}
 
     @app.get(sessions)
-    def list_sessions() -> dict:
+    def list_sessions(owner_id: str = Depends(resolve_owner)) -> dict:
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute(
                 "SELECT id, title, pinned_at FROM sessions WHERE owner_id = ? "
@@ -277,7 +303,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         ]}
 
     @app.patch(sessions + "/{session_id}")
-    def update_session(session_id: str, body: SessionUpdate) -> dict:
+    def update_session(session_id: str, body: SessionUpdate, owner_id: str = Depends(resolve_owner)) -> dict:
         """重命名或置顶会话；空标题表示清除手动命名。"""
         with session_operation(session_id), closing(sqlite3.connect(database)) as db, db:
             row = db.execute(
@@ -302,7 +328,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         return {"session_id": session_id, "title": title, "pinned": pinned_at is not None}
 
     @app.delete(sessions + "/{session_id}", status_code=204)
-    def delete_session(session_id: str) -> Response:
+    def delete_session(session_id: str, owner_id: str = Depends(resolve_owner)) -> Response:
         with session_operation(session_id), closing(sqlite3.connect(database)) as db, db:
             deleted = db.execute(
                 "DELETE FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
@@ -312,12 +338,12 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
         return Response(status_code=204)
 
     @app.get(messages)
-    def get_messages(session_id: str) -> dict:
+    def get_messages(session_id: str, owner_id: str = Depends(resolve_owner)) -> dict:
         with closing(sqlite3.connect(database)) as db:
-            return {"messages": read_history(db, session_id)}
+            return {"messages": read_history(db, session_id, owner_id)}
 
     @app.post(images)
-    def inspect_image(session_id: str, body: ImageInput) -> ImageDraft:
+    def inspect_image(session_id: str, body: ImageInput, owner_id: str = Depends(resolve_owner)) -> ImageDraft:
         with session_operation(session_id):
             try:
                 vision.decode_image(body.image)
@@ -325,17 +351,17 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                 raise _fail(422, "invalid_image", str(exc)) from exc
             image_id = uuid4().hex
             with closing(sqlite3.connect(database)) as db, db:
-                history = read_history(db, session_id)
+                history = read_history(db, session_id, owner_id)
                 history.append({"role": "user", "kind": "image", "image_id": image_id,
                                 "image": body.image, "content": body.content})
-                save_history(db, session_id, history)
+                save_history(db, session_id, history, owner_id)
             try:
                 draft = vision.extract_circuit(body.image, body.content)
             except (APIError, RuntimeError) as exc:
                 history.append({"role": "assistant", "kind": "image_error", "image_id": image_id,
                                 "content": "电路图识别失败。请重新发送图片。"})
                 with closing(sqlite3.connect(database)) as db, db:
-                    save_history(db, session_id, history)
+                    save_history(db, session_id, history, owner_id)
                 log_event(logging.WARNING, "image_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "电路图识别失败，请重试") from exc
             issues = "\n".join(
@@ -346,16 +372,16 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
             history.append({"role": "assistant", "kind": "image_description", "image_id": image_id,
                             "content": description, "confirmed": False})
             with closing(sqlite3.connect(database)) as db, db:
-                save_history(db, session_id, history)
+                save_history(db, session_id, history, owner_id)
             log_event(logging.INFO, "image_extracted",
                       requires_confirmation=draft.requires_confirmation)
             return ImageDraft(image_id=image_id, **vars(draft))
 
     @app.post(messages)
-    def send_message(session_id: str, body: MessageInput) -> AssistantReply:
+    def send_message(session_id: str, body: MessageInput, owner_id: str = Depends(resolve_owner)) -> AssistantReply:
         with session_operation(session_id):
             with closing(sqlite3.connect(database)) as db:
-                history = read_history(db, session_id)
+                history = read_history(db, session_id, owner_id)
                 session = Session(history=[
                     {"role": turn["role"], "content": turn["content"]}
                     for turn in history if "kind" not in turn
@@ -402,7 +428,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str = "de
                 user_turn = {**user_turn, "display_content": body.content.strip() or "确认描述并提问"}
             history.extend((user_turn, assistant_turn))
             with closing(sqlite3.connect(database)) as db, db:
-                save_history(db, session_id, history)
+                save_history(db, session_id, history, owner_id)
                 db.execute(
                     "UPDATE sessions SET title = ? WHERE id = ? AND owner_id = ?",
                     (title, session_id, owner_id),
@@ -425,7 +451,7 @@ def main() -> None:
     except (OSError, ValueError, TypeError, EOFError):
         _LOG.warning("课件索引加载失败，聊天接口暂未就绪")
         store = None
-    uvicorn.run(create_app(args.database, store), host="127.0.0.1", port=args.port, workers=1,
+    uvicorn.run(create_app(args.database, store, owner_id=None), host="127.0.0.1", port=args.port, workers=1,
                 log_level=args.log_level)
 
 
