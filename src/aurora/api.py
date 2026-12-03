@@ -120,7 +120,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     """创建本机应用，兼容已有 SQLite 文件。"""
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect(database)) as db:
-        initialize(db)
+        initialize(db, owner_id)
 
     app = FastAPI(title="Aurora Chat API", redirect_slashes=False)
     web = Path(__file__).with_name("web")
@@ -198,7 +198,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
         ):
             return _error(403, "local_access_only", "仅允许本机同源访问")
         if request.method == "POST" and re.fullmatch(
-            r"/api/v1/auth/(?:register|login)", request.url.path,
+            r"/api/v1/auth/(?:register|login|delete(?:/verify)?)", request.url.path,
         ):
             mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             length = request.headers.get("content-length", "")
@@ -228,7 +228,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
-        if request.url.path in {"/api/v1/auth/register", "/api/v1/auth/login"}:
+        if request.url.path in {"/api/v1/auth/register", "/api/v1/auth/login",
+                                "/api/v1/auth/delete", "/api/v1/auth/delete/verify"}:
             return _error(422, "invalid_credentials", "请输入有效的昵称和密码")
         return _error(422, "invalid_request", "请输入有效的消息文本")
 
@@ -254,7 +255,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
 
     def session_title(db: sqlite3.Connection, session_id: str, owner_id: str) -> str | None:
         row = db.execute(
-            "SELECT title FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
+            "SELECT title FROM sessions WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (session_id, owner_id),
         ).fetchone()
         if row is None:
             raise _fail(404, "session_not_found", "会话不存在或已失效")
@@ -272,16 +274,21 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     @app.post(sessions, status_code=201)
     def create_session(owner_id: str = Depends(resolve_owner)) -> dict:
         session_id = str(uuid4())
-        with closing(sqlite3.connect(database)) as db, db:
-            db.execute("INSERT INTO sessions (id, owner_id, created_at) VALUES (?, ?, ?)",
-                       (session_id, owner_id, now_ms()))
+        with closing(connect(database)) as db, db:
+            created = db.execute(
+                "INSERT INTO sessions (id, owner_id, created_at) "
+                "SELECT ?, id, ? FROM accounts WHERE id = ? AND deleted_at IS NULL",
+                (session_id, now_ms(), owner_id),
+            )
+            if not created.rowcount:
+                raise _fail(401, "authentication_required", "请先登录")
         return {"session_id": session_id}
 
     @app.get(sessions)
     def list_sessions(owner_id: str = Depends(resolve_owner)) -> dict:
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute(
-                "SELECT id, title, pinned_at FROM sessions WHERE owner_id = ? "
+                "SELECT id, title, pinned_at FROM sessions WHERE owner_id = ? AND deleted_at IS NULL "
                 "ORDER BY pinned_at IS NULL, COALESCE(pinned_at, 0) DESC, rowid DESC",
                 (owner_id,),
             ).fetchall()
@@ -293,9 +300,10 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     @app.patch(sessions + "/{session_id}")
     def update_session(session_id: str, body: SessionUpdate, owner_id: str = Depends(resolve_owner)) -> dict:
         """重命名或置顶会话；空标题表示清除手动命名。"""
-        with session_operation(session_id), closing(sqlite3.connect(database)) as db, db:
+        with session_operation(session_id), closing(connect(database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT title, pinned_at FROM sessions WHERE id = ? AND owner_id = ?",
+                "SELECT title, pinned_at FROM sessions WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
                 (session_id, owner_id),
             ).fetchone()
             if row is None:
@@ -319,7 +327,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     def delete_session(session_id: str, owner_id: str = Depends(resolve_owner)) -> Response:
         with session_operation(session_id), closing(connect(database)) as db, db:
             deleted = db.execute(
-                "DELETE FROM sessions WHERE id = ? AND owner_id = ?", (session_id, owner_id),
+                "UPDATE sessions SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (now_ms(), session_id, owner_id),
             )
             if not deleted.rowcount:
                 raise _fail(404, "session_not_found", "会话不存在或已失效")
@@ -331,7 +340,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             session_title(db, session_id, owner_id)
             rows = db.execute(
                 "SELECT role, kind, content, attachment_id, display_content, confirmed "
-                "FROM messages WHERE session_id = ? ORDER BY seq", (session_id,),
+                "FROM messages WHERE session_id = ? AND deleted_at IS NULL ORDER BY seq", (session_id,),
             ).fetchall()
         history = []
         for role, kind, content, image_id, display_content, confirmed in rows:
@@ -352,7 +361,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
         with closing(sqlite3.connect(database)) as db:
             row = db.execute(
                 "SELECT a.mime_type, a.data FROM attachments a JOIN sessions s ON s.id = a.session_id "
-                "WHERE a.session_id = ? AND a.id = ? AND s.owner_id = ?",
+                "WHERE a.session_id = ? AND a.id = ? AND s.owner_id = ? "
+                "AND a.deleted_at IS NULL AND s.deleted_at IS NULL",
                 (session_id, image_id, owner_id),
             ).fetchone()
         if row is None:
@@ -368,6 +378,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
                 raise _fail(422, "invalid_image", str(exc)) from exc
             image_id = uuid4().hex
             with closing(connect(database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
                 session_title(db, session_id, owner_id)
                 created_at = now_ms()
                 store_image(db, session_id, image_id, mime, data, created_at)
@@ -377,6 +388,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
                 draft = vision.extract_circuit(body.image, body.content)
             except (APIError, RuntimeError) as exc:
                 with closing(connect(database)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    session_title(db, session_id, owner_id)
                     append_messages(db, session_id, [{"role": "assistant", "kind": "image_error",
                                                       "image_id": image_id,
                                                       "content": "电路图识别失败。请重新发送图片。"}], now_ms())
@@ -388,6 +401,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             )
             description = draft.text + (f"\n\n**待核对的细节**\n\n{issues}" if issues else "")
             with closing(connect(database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                session_title(db, session_id, owner_id)
                 append_messages(db, session_id, [{"role": "assistant", "kind": "image_description",
                                                   "image_id": image_id, "content": description,
                                                   "confirmed": False}], now_ms())
@@ -403,7 +418,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
                 session = Session(history=[
                     {"role": role, "content": content}
                     for role, content in db.execute(
-                        "SELECT role, content FROM messages WHERE session_id = ? AND kind = 'text' ORDER BY seq",
+                        "SELECT role, content FROM messages WHERE session_id = ? "
+                        "AND deleted_at IS NULL AND kind = 'text' ORDER BY seq",
                         (session_id,),
                     )
                 ])
@@ -411,7 +427,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
                 if body.image_id:
                     image_turns = {kind: (text, confirmed) for kind, text, confirmed in db.execute(
                         "SELECT kind, content, confirmed FROM messages WHERE session_id = ? "
-                        "AND attachment_id = ? AND kind IN ('image', 'image_description')",
+                        "AND deleted_at IS NULL AND attachment_id = ? AND kind IN ('image', 'image_description')",
                         (session_id, body.image_id),
                     )}
                     description = image_turns.get("image_description")
@@ -448,6 +464,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             if body.image_id:
                 user_turn = {**user_turn, "display_content": body.content.strip() or "确认描述并提问"}
             with closing(connect(database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                session_title(db, session_id, owner_id)
                 if body.image_id:
                     db.execute(
                         "UPDATE messages SET confirmed = 1 WHERE session_id = ? "

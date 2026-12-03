@@ -51,7 +51,37 @@ body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 312px mi
   .auth-panel button { transition: none; }
   .auth-panel button:active:not(:disabled) { transform: none; }
 }
-.logout { margin-left: auto; border: 0; border-radius: 6px; background: var(--raise); }
+.account-settings { position: relative; margin-left: auto; }
+#settings-toggle {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+#settings-toggle:hover, #settings-toggle[aria-expanded="true"] { background: var(--raise); }
+#settings-actions {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  bottom: calc(100% + 8px);
+  min-width: 132px;
+  padding: 4px;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  background: #1a1a1a;
+}
+#settings-actions button {
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+}
+#settings-actions button:hover { background: #303030; }
 .logout-dialog {
   width: min(420px, calc(100% - 32px));
   padding: 24px;
@@ -75,7 +105,7 @@ body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 312px mi
 }
 .logout-dialog p { margin: 16px 0; color: #bbb; font-size: 14px; }
 #logout-status:empty { display: none; }
-.logout-dialog button {
+.logout-dialog button, #delete-account-password {
   display: block;
   width: 100%;
   margin-top: 10px;
@@ -84,6 +114,21 @@ body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 312px mi
   border-radius: 999px;
   background: #1a1a1a;
 }
+#delete-account-password { color: inherit; font: inherit; text-align: center; }
+#delete-account-password:focus-visible { outline-color: #fff; border-radius: 999px; }
+#delete-account-confirm[hidden] { display: none; }
+#delete-account-confirm { background: #a92732; border-color: #a92732; }
+@media (prefers-reduced-motion: no-preference) {
+  #delete-account-confirm:not([hidden]) {
+    animation: delete-account-reveal 240ms ease-out both;
+  }
+}
+@keyframes delete-account-reveal {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+#delete-account-status { color: #ff9ba1; }
+#delete-account-status:empty { display: none; }
 #logout-confirm { background: #ededed; color: #101010; }
 button, textarea { font: inherit; }
 button { color: inherit; cursor: pointer; }

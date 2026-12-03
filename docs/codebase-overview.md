@@ -298,6 +298,8 @@ Pipeline 只在 `opamp` 分支为计算器挂载 `validate_opamp_output()`。该
 
 本机聊天 API 通过 `aurora.api` 运行。它从 SQLite 的 `messages` 表读取有序文字历史，为每次提问构造临时 `Session`，并在 Pipeline 成功后成对追加问答。图片字节保存在 `attachments`，由独立接口读取。以下描述的是 Pipeline 使用的内存对象，HTTP 边界和旧库迁移见 [API 设计稿](api-design.md)。
 
+账号、登录凭证、会话、消息和附件用 `deleted_at` 保留已删除记录。账号注销时由数据库在同一事务内标记关联数据，模型调用结束后在写事务内再次检查会话是否仍有效。
+
 `Session` 是一个只包含 `history` 的 dataclass：
 
 ```python

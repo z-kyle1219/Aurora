@@ -27,7 +27,20 @@
       <span class="account-text">
         <span class="account-name" id="account-name"></span>
       </span>
-      <button id="logout" class="logout" type="button" hidden>退出</button>
+      <div id="account-settings" class="account-settings" hidden>
+        <button id="settings-toggle" type="button" aria-label="账号设置" title="账号设置"
+                aria-expanded="false" aria-controls="settings-actions">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+        <div id="settings-actions" hidden>
+          <button id="logout" type="button">退出登录</button>
+          <button id="delete-account" type="button">删除账号</button>
+        </div>
+      </div>
     </div>
   </aside>
   <main>
@@ -80,6 +93,17 @@
     <p id="logout-status" role="status"></p>
     <button id="logout-confirm" type="button">退出登录</button>
     <button id="logout-cancel" type="button" autofocus>取消</button>
+  </dialog>
+  <dialog id="delete-account-dialog" class="logout-dialog" aria-labelledby="delete-account-title">
+    <form id="delete-account-form">
+      <h2 id="delete-account-title">删除账号？</h2>
+      <p>删除后将退出所有设备，聊天记录和图片将无法访问。</p>
+      <input id="delete-account-password" type="password" autocomplete="current-password"
+             aria-label="当前密码" placeholder="当前密码" required maxlength="128">
+      <p id="delete-account-status" role="status"></p>
+      <button id="delete-account-confirm" type="submit" hidden>删除账号</button>
+      <button id="delete-account-cancel" type="button">取消</button>
+    </form>
   </dialog>
 </body>
 </html>

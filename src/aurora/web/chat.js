@@ -1275,7 +1275,7 @@ async function start() {
   try {
     const account = await request("/api/v1/auth/me");
     byId("account-name").textContent = account.nickname;
-    byId("logout").hidden = false;
+    byId("account-settings").hidden = false;
     feedback = "无法加载历史会话，刷新页面可重试";
     ({ sessions } = await request(api));
     renderHistory();
@@ -1288,11 +1288,113 @@ async function start() {
 }
 
 const logoutDialog = byId("logout-dialog");
+const deleteAccountDialog = byId("delete-account-dialog");
+const deleteAccountForm = byId("delete-account-form");
+const deleteAccountPassword = byId("delete-account-password");
+const deleteAccountStatus = byId("delete-account-status");
+const deleteAccountCancel = byId("delete-account-cancel");
+const deleteAccountConfirm = byId("delete-account-confirm");
+const settingsToggle = byId("settings-toggle");
+const settingsActions = byId("settings-actions");
+
+function setSettingsOpen(open) {
+  settingsActions.hidden = !open;
+  settingsToggle.setAttribute("aria-expanded", String(open));
+}
+settingsToggle.addEventListener("click", () => setSettingsOpen(settingsActions.hidden));
+document.addEventListener("click", (event) => {
+  if (!byId("account-settings").contains(event.target)) setSettingsOpen(false);
+});
+byId("account-settings").addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !settingsActions.hidden) {
+    setSettingsOpen(false);
+    settingsToggle.focus();
+  }
+});
+
+let passwordCheck = 0;
+let passwordTimer;
+function resetPasswordCheck() {
+  clearTimeout(passwordTimer);
+  passwordCheck += 1;
+  deleteAccountConfirm.hidden = true;
+  deleteAccountStatus.textContent = "";
+}
+
+function passwordRequest(path, password) {
+  return request(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+}
+
+async function checkDeletePassword() {
+  resetPasswordCheck();
+  const check = passwordCheck;
+  const password = deleteAccountPassword.value;
+  if (!password) return;
+  try {
+    await passwordRequest("/api/v1/auth/delete/verify", password);
+    if (check === passwordCheck && deleteAccountDialog.open) deleteAccountConfirm.hidden = false;
+  } catch (error) {
+    if (check === passwordCheck && deleteAccountDialog.open) {
+      deleteAccountStatus.textContent = error.code === "route_not_found"
+        ? "当前服务版本不支持密码验证，请重启 Aurora 服务后刷新页面。"
+        : error.code ? error.message : "密码验证失败，请重试";
+    }
+  }
+}
+
+byId("delete-account").addEventListener("click", () => {
+  setSettingsOpen(false);
+  resetPasswordCheck();
+  deleteAccountDialog.showModal();
+});
+deleteAccountPassword.addEventListener("input", () => {
+  resetPasswordCheck();
+  if (deleteAccountPassword.value) passwordTimer = setTimeout(checkDeletePassword, 550);
+});
+deleteAccountPassword.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (deleteAccountConfirm.hidden) void checkDeletePassword();
+    else deleteAccountConfirm.focus();
+  }
+});
+deleteAccountCancel.addEventListener("click", () => deleteAccountDialog.close());
+deleteAccountDialog.addEventListener("close", () => {
+  resetPasswordCheck();
+  deleteAccountForm.reset();
+  settingsToggle.focus();
+});
+deleteAccountDialog.addEventListener("cancel", (event) => {
+  if (deleteAccountCancel.disabled) event.preventDefault();
+});
+deleteAccountForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (deleteAccountConfirm.hidden || deleteAccountConfirm.disabled) return;
+  deleteAccountConfirm.disabled = true;
+  deleteAccountCancel.disabled = true;
+  deleteAccountPassword.readOnly = true;
+  deleteAccountStatus.textContent = "";
+  try {
+    await passwordRequest("/api/v1/auth/delete", deleteAccountPassword.value);
+    window.location.replace("/login");
+  } catch (error) {
+    deleteAccountStatus.textContent = error.code ? error.message : "删除失败，请重试";
+  } finally {
+    deleteAccountConfirm.disabled = false;
+    deleteAccountCancel.disabled = false;
+    deleteAccountPassword.readOnly = false;
+  }
+});
 const logoutStatus = byId("logout-status");
 const logoutConfirm = byId("logout-confirm");
 const logoutCancel = byId("logout-cancel");
 
 byId("logout").addEventListener("click", () => {
+  setSettingsOpen(false);
   byId("logout-nickname").textContent = byId("account-name").textContent;
   logoutStatus.textContent = "";
   logoutDialog.showModal();

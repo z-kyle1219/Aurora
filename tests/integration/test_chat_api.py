@@ -57,6 +57,58 @@ def test_api_int_011__account_login_and_session_isolation(tmp_path, http_request
     assert http_request(app, "GET", f"{path}/messages", cookie=cookie) == (200, {"messages": []})
 
 
+def test_api_int_012__account_deletion_preserves_rows_and_revokes_logins(tmp_path, monkeypatch, http_request):
+    database = tmp_path / "chat.sqlite3"
+    app = api.create_app(database, VectorStore(), owner_id=None)
+    auth = "/api/v1/auth"
+    credentials = {"nickname": "测试甲", "password": "test-password"}
+
+    def cookie_for(action, body):
+        response = http_request(app, "POST", f"{auth}/{action}", body, raw=True)
+        assert response.status_code == (201 if action == "register" else 200)
+        return response.headers["set-cookie"].split(";", 1)[0]
+
+    cookie = cookie_for("register", credentials)
+    second_cookie = cookie_for("login", credentials)
+    other_cookie = cookie_for("register", {**credentials, "nickname": "测试乙"})
+    sid = http_request(app, "POST", "/api/v1/sessions", cookie=cookie)[1]["session_id"]
+    path = f"/api/v1/sessions/{sid}"
+    monkeypatch.setattr(vision, "extract_circuit",
+                        lambda image, question: vision.Extraction("反相放大器", [], False))
+    assert http_request(app, "POST", f"{path}/images", {"image": IMAGE}, cookie=cookie)[0] == 200
+    assert http_request(app, "POST", f"{auth}/delete/verify", {"password": credentials["password"]})[0] == 401
+    assert http_request(app, "POST", f"{auth}/delete/verify", {"password": "wrong"}, cookie=cookie)[0] == 403
+    assert http_request(app, "POST", f"{auth}/delete/verify",
+                        {"password": credentials["password"]}, cookie=cookie)[0] == 204
+    assert http_request(app, "POST", f"{auth}/delete", {"password": "wrong"}, cookie=cookie)[0] == 403
+    assert http_request(app, "GET", f"{path}/messages", cookie=second_cookie)[0] == 200
+    response = http_request(app, "POST", f"{auth}/delete", {"password": credentials["password"]},
+                            cookie=cookie, raw=True)
+    assert response.status_code == 204
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    for revoked in (cookie, second_cookie):
+        assert http_request(app, "GET", f"{path}/messages", cookie=revoked)[0] == 401
+    assert http_request(app, "POST", f"{auth}/login", credentials)[0] == 401
+    assert http_request(app, "POST", "/api/v1/sessions", cookie=other_cookie)[0] == 201
+
+    with api.connect(database) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        deleted_at = db.execute("SELECT deleted_at FROM accounts WHERE nickname = '测试甲'").fetchone()[0]
+        assert deleted_at is not None
+        assert db.execute("SELECT deleted_at FROM sessions WHERE id = ?", (sid,)).fetchone() == (deleted_at,)
+        assert db.execute("SELECT deleted_at FROM messages WHERE session_id = ?", (sid,)).fetchall() == [
+            (deleted_at,), (deleted_at,),
+        ]
+        assert db.execute("SELECT deleted_at, data FROM attachments WHERE session_id = ?", (sid,)).fetchone() == (
+            deleted_at, base64.b64decode(IMAGE.split(",", 1)[1]),
+        )
+        assert db.execute("SELECT COUNT(*) FROM logins WHERE deleted_at = ?", (deleted_at,)).fetchone() == (2,)
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO logins (token_hash, account_id, expires_at) VALUES ('bad', 'missing', 0)")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("DELETE FROM sessions WHERE id = ?", (sid,))
+
+
 def test_api_int_009__request_id_links_agent_failure_trace(
     tmp_path, monkeypatch, http_request, caplog,
     scripted_client_factory, response_factory, message_factory, tool_call_factory,
@@ -452,8 +504,8 @@ def test_api_int_007__image_description_survives_restart(
     assert failed[1]["kind"] == "image_error"
     assert http_request(restored, "DELETE", path)[0] == 204
     with sqlite3.connect(tmp_path / "chat.sqlite3") as connection:
-        assert connection.execute("SELECT COUNT(*) FROM attachments").fetchone() == (0,)
-        assert connection.execute("SELECT COUNT(*) FROM messages").fetchone() == (0,)
+        assert connection.execute("SELECT COUNT(deleted_at), COUNT(*) FROM attachments").fetchone() == (2, 2)
+        assert connection.execute("SELECT COUNT(deleted_at), COUNT(*) FROM messages").fetchone() == (4, 4)
 
 
 def test_api_int_008__confirmed_draft_uses_text_pipeline(tmp_path, monkeypatch, http_request):
