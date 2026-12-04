@@ -1,11 +1,12 @@
-"""聊天表结构、旧库迁移和消息写入。"""
+"""聊天表结构、旧库迁移和持久化操作。"""
 
 import json
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from aurora.vision import decode_image
 
@@ -157,3 +158,170 @@ def append_messages(db: sqlite3.Connection, session_id: str,
           turn.get("image_id"), turn.get("display_content"), turn.get("confirmed"), created_at)
          for seq, turn in enumerate(turns, start + 1)],
     )
+
+
+class AccountUnavailable(Exception):
+    """账户不存在或已删除。"""
+
+
+class SessionNotFound(Exception):
+    """会话不存在、已删除或不属于当前账户。"""
+
+
+class ImageNotFound(Exception):
+    """图片不存在或当前账户不可访问。"""
+
+
+class ChatStorage:
+    """封装聊天数据查询和 SQLite 事务。"""
+
+    def __init__(self, database: Path, development_owner: str | None) -> None:
+        self.database = database
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(connect(database)) as db:
+            initialize(db, development_owner)
+
+    def _session_title(self, db: sqlite3.Connection, session_id: str, owner_id: str) -> str | None:
+        row = db.execute(
+            "SELECT title FROM sessions WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (session_id, owner_id),
+        ).fetchone()
+        if row is None:
+            raise SessionNotFound
+        return row[0]
+
+    def create_session(self, owner_id: str) -> str:
+        session_id = str(uuid4())
+        with closing(connect(self.database)) as db, db:
+            created = db.execute(
+                "INSERT INTO sessions (id, owner_id, created_at) "
+                "SELECT ?, id, ? FROM accounts WHERE id = ? AND deleted_at IS NULL",
+                (session_id, now_ms(), owner_id),
+            )
+            if not created.rowcount:
+                raise AccountUnavailable
+        return session_id
+
+    def list_sessions(self, owner_id: str) -> list[dict]:
+        with closing(sqlite3.connect(self.database)) as db:
+            rows = db.execute(
+                "SELECT id, title, pinned_at FROM sessions WHERE owner_id = ? AND deleted_at IS NULL "
+                "ORDER BY pinned_at IS NULL, COALESCE(pinned_at, 0) DESC, rowid DESC",
+                (owner_id,),
+            ).fetchall()
+        return [
+            {"session_id": session_id, "title": title, "pinned": pinned_at is not None}
+            for session_id, title, pinned_at in rows
+        ]
+
+    def update_session(self, session_id: str, owner_id: str, *, title_update: str | None, pinned: bool | None) -> dict:
+        """重命名或置顶会话；空标题表示清除手动命名。"""
+        with closing(connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT title, pinned_at FROM sessions WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (session_id, owner_id),
+            ).fetchone()
+            if row is None:
+                raise SessionNotFound
+            title, pinned_at = row
+            if title_update is not None:
+                title = title_update or None
+                db.execute(
+                    "UPDATE sessions SET title = ? WHERE id = ? AND owner_id = ?",
+                    (title, session_id, owner_id),
+                )
+            if pinned is not None:
+                pinned_at = time.time() if pinned else None
+                db.execute(
+                    "UPDATE sessions SET pinned_at = ? WHERE id = ? AND owner_id = ?",
+                    (pinned_at, session_id, owner_id),
+                )
+        return {"session_id": session_id, "title": title, "pinned": pinned_at is not None}
+
+    def delete_session(self, session_id: str, owner_id: str) -> None:
+        with closing(connect(self.database)) as db, db:
+            deleted = db.execute(
+                "UPDATE sessions SET deleted_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (now_ms(), session_id, owner_id),
+            )
+            if not deleted.rowcount:
+                raise SessionNotFound
+
+    def get_messages(self, session_id: str, owner_id: str) -> list[tuple]:
+        with closing(sqlite3.connect(self.database)) as db:
+            self._session_title(db, session_id, owner_id)
+            rows = db.execute(
+                "SELECT role, kind, content, attachment_id, display_content, confirmed "
+                "FROM messages WHERE session_id = ? AND deleted_at IS NULL ORDER BY seq", (session_id,),
+            ).fetchall()
+        return rows
+
+    def get_image(self, session_id: str, image_id: str, owner_id: str) -> tuple[str, bytes]:
+        with closing(sqlite3.connect(self.database)) as db:
+            row = db.execute(
+                "SELECT a.mime_type, a.data FROM attachments a JOIN sessions s ON s.id = a.session_id "
+                "WHERE a.session_id = ? AND a.id = ? AND s.owner_id = ? "
+                "AND a.deleted_at IS NULL AND s.deleted_at IS NULL",
+                (session_id, image_id, owner_id),
+            ).fetchone()
+        if row is None:
+            raise ImageNotFound
+        return row[0], row[1]
+
+    def save_image(self, session_id: str, owner_id: str, image_id: str,
+                   mime: str, data: bytes, content: str) -> None:
+        with closing(connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._session_title(db, session_id, owner_id)
+            created_at = now_ms()
+            store_image(db, session_id, image_id, mime, data, created_at)
+            append_messages(db, session_id, [{
+                "role": "user", "kind": "image", "image_id": image_id, "content": content,
+            }], created_at)
+
+    def save_image_result(self, session_id: str, owner_id: str, turn: dict) -> None:
+        with closing(connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._session_title(db, session_id, owner_id)
+            append_messages(db, session_id, [turn], now_ms())
+
+    def load_for_reply(
+        self, session_id: str, owner_id: str, image_id: str | None,
+    ) -> tuple[str | None, list[dict], dict[str, tuple[str, int | None]]]:
+        with closing(sqlite3.connect(self.database)) as db:
+            title = self._session_title(db, session_id, owner_id)
+            history = [
+                {"role": role, "content": content}
+                for role, content in db.execute(
+                    "SELECT role, content FROM messages WHERE session_id = ? "
+                    "AND deleted_at IS NULL AND kind = 'text' ORDER BY seq",
+                    (session_id,),
+                )
+            ]
+            image_turns = {}
+            if image_id:
+                image_turns = {kind: (text, confirmed) for kind, text, confirmed in db.execute(
+                    "SELECT kind, content, confirmed FROM messages WHERE session_id = ? "
+                    "AND deleted_at IS NULL AND attachment_id = ? AND kind IN ('image', 'image_description')",
+                    (session_id, image_id),
+                )}
+        return title, history, image_turns
+
+    def commit_turn(self, session_id: str, owner_id: str, turns: list[dict], *,
+                    image_id: str | None, title: str | None) -> None:
+        """同时提交图片确认、问答和标题。"""
+        with closing(connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._session_title(db, session_id, owner_id)
+            if image_id:
+                db.execute(
+                    "UPDATE messages SET confirmed = 1 WHERE session_id = ? "
+                    "AND attachment_id = ? AND kind = 'image_description'",
+                    (session_id, image_id),
+                )
+            append_messages(db, session_id, turns, now_ms())
+            db.execute(
+                "UPDATE sessions SET title = ? WHERE id = ? AND owner_id = ?",
+                (title, session_id, owner_id),
+            )

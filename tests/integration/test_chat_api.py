@@ -12,7 +12,8 @@ import pytest
 from anyio.from_thread import start_blocking_portal
 from fastapi.testclient import TestClient
 
-from aurora import agent, api, rag, rewrite, router, vision
+from aurora import agent, api, config, pipeline, rag, rewrite, router, vision
+from aurora.chat_storage import connect
 from aurora.vector_store import VectorStore
 
 
@@ -94,7 +95,7 @@ def test_api_int_012__account_deletion_preserves_rows_and_revokes_logins(tmp_pat
     assert http_request(app, "POST", f"{auth}/login", credentials)[0] == 401
     assert http_request(app, "POST", "/api/v1/sessions", cookie=other_cookie)[0] == 201
 
-    with api.connect(database) as db:
+    with connect(database) as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         deleted_at = db.execute("SELECT deleted_at FROM accounts WHERE nickname = '测试甲'").fetchone()[0]
         assert deleted_at is not None
@@ -125,7 +126,7 @@ def test_api_int_009__request_id_links_agent_failure_trace(
         for i in range(5)
     ])
     monkeypatch.setattr(agent, "get_client", lambda: fake)
-    monkeypatch.setattr(api.pipeline, "route", lambda _: {"circuit_type": "opamp", "intent": "analyze"})
+    monkeypatch.setattr(pipeline, "route", lambda _: {"circuit_type": "opamp", "intent": "analyze"})
     app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
     sid = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
     path = f"/api/v1/sessions/{sid}/messages"
@@ -253,14 +254,14 @@ def test_api_int_002__failed_requests_leave_history_unchanged(tmp_path, monkeypa
 
     monkeypatch.setattr(router, "get_client", fail)
     assert request(app, "POST", path, {"content": "问题"})[0] == 502
-    monkeypatch.setattr(api.pipeline, "route", lambda _: {"circuit_type": "concept"})
+    monkeypatch.setattr(pipeline, "route", lambda _: {"circuit_type": "concept"})
     monkeypatch.setattr(rag, "encode_query", lambda _: np.asarray([1.0, 0.0], dtype="float32"))
     request_body = {"content": "问题"}
     assert request(app, "POST", path, request_body)[0] == 200
     before = request(app, "GET", path)
     assert len(before[1]["messages"]) == 2
     assert "课件库还是空的" in before[1]["messages"][-1]["content"]
-    monkeypatch.setattr(api.pipeline, "rewrite_question", lambda question, history: question)
+    monkeypatch.setattr(pipeline, "rewrite_question", lambda question, history: question)
     with sqlite3.connect(db) as connection:
         connection.execute(
             "CREATE TRIGGER reject_update BEFORE UPDATE ON sessions "
@@ -306,7 +307,7 @@ def test_api_int_004__overlapping_requests_keep_both_turns(tmp_path, monkeypatch
         second_sent.set()
         return request(app, "POST", path, {"content": "第二问"})
 
-    monkeypatch.setattr(api.pipeline, "run", answer)
+    monkeypatch.setattr(pipeline, "run", answer)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(request, app, "POST", path, {"content": "第一问"})
         assert first_entered.wait(5)
@@ -342,7 +343,7 @@ def test_api_int_010__other_sessions_progress_during_generation(tmp_path, monkey
         assert request(app, "POST", path, {"content": "B"})[0] == 200
         return path
 
-    monkeypatch.setattr(api.pipeline, "run", answer)
+    monkeypatch.setattr(pipeline, "run", answer)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(request, app, "POST", first_path, {"content": "A"})
         try:
@@ -404,7 +405,7 @@ def test_api_int_006__session_title_survives_restart(
         assert options == {"max_retries": 0}
         return fake
 
-    monkeypatch.setattr(api.config, "get_client", lambda: nullcontext(
+    monkeypatch.setattr(config, "get_client", lambda: nullcontext(
         SimpleNamespace(with_options=configure_title_client),
     ))
 
@@ -412,7 +413,7 @@ def test_api_int_006__session_title_survives_restart(
         session.add_turn(question, "由电阻比决定。")
         return {"answer": "由电阻比决定。", "circuit_type": "concept", "hits": []}
 
-    monkeypatch.setattr(api.pipeline, "run", answer)
+    monkeypatch.setattr(pipeline, "run", answer)
     store = VectorStore()
     app = api.create_app(db, store)
     sessions = "/api/v1/sessions"
@@ -525,7 +526,7 @@ def test_api_int_008__confirmed_draft_uses_text_pipeline(tmp_path, monkeypatch, 
         session.add_turn(question, "计算结果")
         return {"answer": "计算结果", "circuit_type": "opamp", "hits": []}
 
-    monkeypatch.setattr(api.pipeline, "run", answer)
+    monkeypatch.setattr(pipeline, "run", answer)
     monkeypatch.setattr(vision, "extract_circuit",
                         lambda image, question: vision.Extraction("连接关系：R1 接反相端", [], False))
     status, draft = http_request(app, "POST", f"{path}/images", {"image": IMAGE, "content": "求输出"})
