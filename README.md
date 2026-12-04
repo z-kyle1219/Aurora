@@ -104,8 +104,6 @@ aurora/
 ├── tests/                 # pytest：unit / integration / e2e / online 四层 + conftest 三层防线
 ├── docs/                  # 架构图、代码库现状说明、testing/（测试计划·状态·缺陷）
 ├── scripts/
-│   ├── demo_companion.py  # W1 单轮示例
-│   ├── chat_loop.py       # W1 多轮对话（手动维护 history，未接 Pipeline）
 │   ├── build_index.py     # 离线建库：切块 + 卡片 → 向量化 → 落盘
 │   ├── build_textbook_index.py  # 教材版建库：教材 OCR 块 + 课件 + 卡片 → data/index-textbook
 │   ├── ocr_textbook.py    # 教材扫描件 OCR 预处理（分页文本，断点续跑）

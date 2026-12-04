@@ -18,7 +18,6 @@ Aurora 是一个面向《模拟电子技术》课程的命令行智能助教原�
 
 当前核心编排入口是 `aurora.pipeline.run()`。本机聊天服务使用 FastAPI 和 Uvicorn，根路由提供同源聊天页面。账号、登录态和聊天会话保存在 SQLite，HTTP 层按账号隔离会话。完整 Pipeline 也可由 demo 和评测脚本调用。
 
-需要注意，`scripts/chat_loop.py` 仍调用早期的 `aurora.companion_v0.ask_stream()`。该交互脚本只把历史消息直接发送给模型，不经过当前的上下文改写、Router、RAG、Tool Use 或 `Session`。因此，“命令行可交互聊天”和“完整智能体 Pipeline”目前是两条不同入口。
 
 ## 2. 技术栈
 
@@ -438,7 +437,7 @@ class Session:
 
 ### 13.1 入口与能力不一致
 
-完整 Pipeline 只在 `demo_router.py`、`demo_multi_turn.py`、`eval.py` 和 `eval_report.py` 中使用。面向交互的 `chat_loop.py` 仍走 `companion_v0`，用户从该入口无法使用当前架构的分类、检索、工具和结构化 trace。
+Web 聊天由 `api.py` 调用完整 Pipeline。命令行可通过 `demo_router.py` 和 `demo_multi_turn.py` 查看分流与多轮效果，评测入口是 `eval.py` 和 `eval_report.py`。
 
 ### 13.2 可选参数与实际前置条件不一致
 

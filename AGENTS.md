@@ -4,7 +4,7 @@
 
 ## 1. 项目认知
 
-Aurora 是面向《模拟电子技术》课程的 Python 智能助教原型。当前完整编排入口是 `src/aurora/pipeline.py:run()`；`scripts/chat_loop.py` 仍调用早期的 `companion_v0`，不代表完整 Pipeline。
+Aurora 是面向《模拟电子技术》课程的 Python 智能助教原型。当前完整编排入口是 `src/aurora/pipeline.py:run()`。
 
 核心技术栈：
 

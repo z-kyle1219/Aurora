@@ -104,7 +104,7 @@
 
 4. **需要真实向量数据库**：**不需要**。项目没有外部向量库。软件测试用内存 `VectorStore`，持久化用 `tmp_path`。AI Eval 用版本化冻结索引。
 
-5. **需要真实 LLM API**：仅 `PIP-E2E-003`、全部 `*-AI-*`、`EVL-META-001`，以及手工入口 `LGC-E2E-001`（不入 CI），且必须显式 marker + 环境变量双重开关。
+5. **需要真实 LLM API**：仅 `PIP-E2E-003`、全部 `*-AI-*` 和 `EVL-META-001`，且必须显式 marker + 环境变量双重开关。
 
 6. **避免默认产生真实调用与费用**：三层防线的实施位置、防护范围、不覆盖的情况与自检方法见 `TESTING_GUIDE.md` §8。本节的结论只有一条——默认执行（不带任何 marker）下不允许出现网络请求、真实模型加载或 API 计费，任何例外都必须同时满足 marker 与凭据两道前置条件。
 
@@ -347,7 +347,7 @@ A 类列出的用例若在 `DEFECTS.md` 中查不到对应缺陷，不得计入�
 | IDX-INT-001 | build_index | Integration | 可控语料建库 | `tmp_path` 下 2 个 md + 1 个卡片文件 + 假 encoder | Chunk 总数 = 课件块 + 卡片块；落盘两个文件；自检 `top[0].score ≈ 1`；**不写真实索引** | 文件系统 | patch 路径常量 + `encode_passages` | P1 |
 | IDX-INT-002 | build_index | Integration | 空语料与缺失卡片 | courseware 目录为空；卡片文件不存在 | 空目录 → 打印提示并 `return 1`；缺卡片 → 跳过并继续 | 文件系统 | `tmp_path` | P1 |
 | LGC-UNIT-001 | companion_v0 | Unit | 消息构造 | `ask("q", history=[...])` | messages 为 `system→history→user`；`temperature=0.7` | 无 | patch `aurora.companion_v0.get_client` | P2 |
-| LGC-E2E-001 | chat_loop | E2E | 旧入口冒烟 | 单轮输入 + `exit` | 能正常退出；不涉及 Pipeline（明确记录"两条入口"现状） | 真实 LLM | 自动化需 patch `builtins.input` 与 `ask_stream`；当前仅有手工入口 | P2 |
+| LGC-E2E-001 | 旧命令行聊天 | E2E | 已退役 | 旧命令行入口已移除 | 不再纳入验收 | — | — | — |
 
 ---
 
