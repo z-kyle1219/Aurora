@@ -5,6 +5,7 @@ import copy
 import pytest
 
 from aurora import pipeline
+from aurora.context_budget import MAX_INPUT_BYTES
 from aurora.session import Session
 
 FIRST_QUESTION = "反相比例电路 R1=10k，Rf=100k，ui=-3V，求 uo"
@@ -81,6 +82,33 @@ def test_ses_int_001__history_is_reused_and_original_follow_up_is_written(monkey
     ]
     # 第 3 条必须是原追问，而不是改写后的 standalone。
     assert session.context()[2]["content"] != STANDALONE
+
+
+@pytest.mark.parametrize(("long_reply", "kept_turns"), [(False, 6), (True, 2)])
+def test_ses_int_004__generation_limits_history_without_changing_session(
+    monkeypatch, scripted_client_factory, response_factory, message_factory,
+    long_reply, kept_turns,
+):
+    session = Session()
+    for index in range(10):
+        answer = "长" * MAX_INPUT_BYTES if index == 7 and long_reply else f"回答 {index}"
+        session.add_turn(f"问题 {index}", answer)
+    original = copy.deepcopy(session.context())
+    fake = scripted_client_factory([response_factory(message_factory(content="新回答"))])
+    monkeypatch.setattr(pipeline, "get_client", lambda: fake)
+    monkeypatch.setattr(pipeline, "rewrite_question", lambda question, history: STANDALONE)
+    monkeypatch.setattr(pipeline, "route", lambda question: {
+        **_route_as_concept(question), "intent": pipeline.INTENT_EXPLAIN,
+    })
+
+    assert pipeline.run(FOLLOW_UP, session=session)["answer"] == "新回答"
+
+    messages = fake.calls[0]["messages"]
+    assert len(fake.calls) == 1
+    assert messages[0]["role"] == "system"
+    assert messages[1:-1] == original[-2 * kept_turns:]
+    assert messages[-1] == {"role": "user", "content": FOLLOW_UP}
+    assert session.context() == original + [messages[-1], {"role": "assistant", "content": "新回答"}]
 
 
 def test_ses_int_003__failed_turn_leaves_no_partial_history(monkeypatch):

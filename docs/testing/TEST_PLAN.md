@@ -318,7 +318,7 @@ A 类列出的用例若在 `DEFECTS.md` 中查不到对应缺陷，不得计入�
 | SES-INT-001 | multi-turn | Integration | 上下文传递 + 原话写回 | 两轮复用同一 Session，第二轮为省略追问 | 第二轮 `rewrite` 收到 2 条历史；生成侧 history 为纯文本；最终 4 条消息且第 3 条是**原追问**而非 standalone | pipeline | scripted fake | P0 |
 | SES-INT-002 | multi-turn | Integration | 换话题不被拽回 | 先 opamp 再问 feedback | 第 2 轮 Router 收 standalone；走 RAG 分支；历史顺序不变 | pipeline | scripted fake | P1 |
 | SES-INT-003 | multi-turn | Integration | 失败轮次不产生半条历史 | 第 1 轮成功、第 2 轮 `ask_rag` 抛错 | 第 2 轮后 `len(session)` 仍为 2，历史无半轮 | pipeline、session | patch 能力函数 | P0 |
-| SES-INT-004 | multi-turn | Integration | 长历史无窗口 | 连续 10 轮 | 现状：`context()` 返回全部 20 条，无截断 → 记录 token 增长风险与后续窗口需求 | pipeline | fake | P2 |
+| SES-INT-004 | multi-turn | Integration | 长历史与生成预算 | 预存 10 轮，覆盖轮数上限及超长历史回复 | 直答请求只带预算内最近的完整问答和原问题。Session 保留完整历史 | pipeline | scripted fake | P2 |
 | SES-E2E-001 | multi-turn | E2E | 三轮闭环 | 与 `demo_multi_turn.py` 同剧本 | `0→2→4→6`；第 2 轮参数保真；第 3 轮类型切换为 `feedback` | 全链 | scripted fake，真实 Session | P0 |
 | SES-RISK-001 | session | Integration | 并发非安全观测 | 2 线程共享一个 Session 各写 50 轮 | 不设"通过"门槛；若观察到条数 <100 或消息错序即记录；标 `slow`，不进 CI | 线程调度 | 受控实验 | P2 |
 | MTR-AI-001 | multi-turn | AI Eval | 上下文理解质量 | 指代/参数替换/纠错/换题/长历史剧本 | standalone 保真率、路由准确率、答案是否用新参数、旧数值污染率 | 真实 LLM | 不 Mock；逐轮存档 | P1 |

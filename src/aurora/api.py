@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aurora import auth, config, pipeline, vision
 from aurora.chat_storage import append_messages, connect, initialize, now_ms, store_image
+from aurora.context_budget import ContextBudgetExceeded
 from aurora.diagnostics import log_event, request_id
 from aurora.session import Session
 from aurora.vector_store import VectorStore
@@ -468,6 +469,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             require_ready()
             try:
                 result = pipeline.run(content, store, session=session)
+            except ContextBudgetExceeded as exc:
+                raise _fail(413, "context_budget_exceeded", str(exc)) from exc
             except (APIError, RuntimeError) as exc:
                 log_event(logging.WARNING, "answer_failed", error_type=type(exc).__name__)
                 raise _fail(502, "upstream_error", "助教暂时无法回答，请重试") from exc

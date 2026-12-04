@@ -29,6 +29,7 @@
 """
 
 from aurora.config import DEEPSEEK_MODEL, get_client
+from aurora.context_budget import fit_history
 
 # 只取最近 2 轮（= 4 条消息）喂给改写模型：
 # 指代几乎都是紧邻上一轮的，塞更早的历史只会让改写跑偏，还白烧 token。
@@ -95,19 +96,17 @@ def rewrite_question(question: str, history: list[dict] | None = None,
     if not history_text:
         return question
 
+    messages = fit_history([
+        {"role": "system", "content": REWRITE_SYSTEM_PROMPT},
+        {"role": "user", "content": REWRITE_USER_TEMPLATE.format(
+            history_text=history_text, question=question
+        )},
+    ])
     try:
         client = get_client()
         resp = client.chat.completions.create(
             model=DEEPSEEK_MODEL,
-            messages=[
-                {"role": "system", "content": REWRITE_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": REWRITE_USER_TEMPLATE.format(
-                        history_text=history_text, question=question
-                    ),
-                },
-            ],
+            messages=messages,
             temperature=temperature,
         )
         standalone = (resp.choices[0].message.content or "").strip().strip('"“”\'')

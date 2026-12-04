@@ -17,6 +17,7 @@
 """
 
 from aurora.config import DEEPSEEK_MODEL, get_client
+from aurora.context_budget import MAX_OUTPUT_TOKENS, fit_history
 from aurora.embedder import encode_query
 from aurora.vector_store import SearchResult, VectorStore
 
@@ -81,13 +82,12 @@ def ask_rag(question: str, store: VectorStore, top_k: int = 3,
 
     client = get_client()
     messages = [{"role": "system", "content": system_prompt or RAG_SYSTEM_PROMPT}]
-    if history:
-        messages.extend(history)
     messages.append({"role": "user", "content": user_message})
 
     resp = client.chat.completions.create(
         model=DEEPSEEK_MODEL,
-        messages=messages,
+        messages=fit_history(messages, history),
+        max_tokens=MAX_OUTPUT_TOKENS,
         temperature=0.3,  # 基于资料回答，降低随机性，更忠实于片段（抑制幻觉）
     )
     answer = resp.choices[0].message.content

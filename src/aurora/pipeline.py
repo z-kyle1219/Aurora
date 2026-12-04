@@ -22,6 +22,7 @@ from aurora.agent import run_agent
 from aurora.diagnostics import log_event
 import logging
 from aurora.config import DEEPSEEK_MODEL, get_client
+from aurora.context_budget import MAX_OUTPUT_TOKENS, fit_history
 from aurora.rag import ask_rag, build_context, retrieve
 from aurora.rewrite import rewrite_question
 from aurora.router import (
@@ -109,11 +110,11 @@ def _answer_direct(question: str, history: list[dict], intent: str) -> str | Non
     messages = [
         {"role": "system", "content": "你是 Aurora 模电助教。用中文回答。"
          + DIRECT_PROMPTS[intent]},
-        *history,
         {"role": "user", "content": question},
     ]
     response = get_client().chat.completions.create(
-        model=DEEPSEEK_MODEL, messages=messages, temperature=0.3,
+        model=DEEPSEEK_MODEL, messages=fit_history(messages, history),
+        temperature=0.3, max_tokens=MAX_OUTPUT_TOKENS,
     )
     return response.choices[0].message.content
 

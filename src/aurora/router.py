@@ -18,6 +18,7 @@
 import json
 
 from aurora.config import DEEPSEEK_MODEL, get_client
+from aurora.context_budget import fit_history
 
 # 五类电路标签（英文短标签，机器友好，评测时直接对比字符串）
 TYPE_OPAMP = "opamp"        # 集成运放运算电路（数值计算，tool use）
@@ -124,13 +125,14 @@ def route(question: str, temperature: float = 0.0) -> dict:
     用 tool_choice 强制模型调用 route_circuit，保证拿到结构化标签
     （而不是让模型自由发挥一段文字，那样还得再解析一次）。
     """
+    messages = fit_history([
+        {"role": "system", "content": ROUTE_SYSTEM_PROMPT},
+        {"role": "user", "content": question},
+    ], tools=[ROUTE_TOOL])
     client = get_client()
     resp = client.chat.completions.create(
         model=DEEPSEEK_MODEL,
-        messages=[
-            {"role": "system", "content": ROUTE_SYSTEM_PROMPT},
-            {"role": "user", "content": question},
-        ],
+        messages=messages,
         tools=[ROUTE_TOOL],
         tool_choice={"type": "function", "function": {"name": "route_circuit"}},
         temperature=temperature,

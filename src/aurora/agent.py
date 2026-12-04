@@ -19,6 +19,7 @@ import json
 import logging
 
 from aurora.config import DEEPSEEK_MODEL, get_client
+from aurora.context_budget import MAX_OUTPUT_TOKENS, ContextBudgetExceeded, fit_history
 from aurora.diagnostics import log_event
 from aurora.tools import TOOLS, execute_tool
 
@@ -76,8 +77,6 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
         _log_failure("client_error", 0, [])
         raise
     messages = [{"role": "system", "content": system_prompt}]
-    if history:
-        messages.extend(history)
     content = question
     if reference_context:
         content = f"【参考资料】\n{reference_context}\n\n【学生问题】\n{question}"
@@ -89,12 +88,16 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
         try:
             resp = client.chat.completions.create(
                 model=DEEPSEEK_MODEL,
-                messages=messages,
+                messages=fit_history(messages, history, tools=tools),
                 tools=tools,
+                max_tokens=MAX_OUTPUT_TOKENS,
                 temperature=temperature,
             )
             choice = resp.choices[0]
             msg = choice.message
+        except ContextBudgetExceeded:
+            _log_failure("context_budget_exceeded", round_number, failure_trace)
+            raise
         except Exception:
             _log_failure("model_error", round_number, failure_trace)
             raise
