@@ -1,8 +1,9 @@
-"""仅供本机使用的同步聊天 HTTP API。"""
+"""同步聊天 HTTP API（默认仅本机，可通过环境变量放行指定域名）。"""
 
 import argparse
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -31,6 +32,29 @@ from aurora.vector_store import VectorStore
 _MAX_BODY = 65536
 _TITLE_MAX = 60
 _LOG = logging.getLogger(__name__)
+# 额外放行的访问来源（逗号分隔的主机名或 IP）。留空时只允许 localhost，
+# 公网部署时由部署方显式声明，避免默认把服务暴露出去。
+_ALLOWED_HOSTS = {
+    item.strip().lower() for item in os.getenv("AURORA_ALLOWED_HOSTS", "").split(",") if item.strip()
+}
+
+
+def _bare_host(value: str) -> str:
+    """去掉端口，返回小写主机名（IPv6 保留方括号形式）。"""
+    match = re.fullmatch(r"(\[[0-9a-fA-F:]+\]|[^:]+)(?::[0-9]+)?", value)
+    return match.group(1).lower() if match else ""
+
+
+def _host_allowed(host: str) -> bool:
+    bare = _bare_host(host)
+    return bare in {"localhost", "127.0.0.1"} or bare in _ALLOWED_HOSTS
+
+
+def _route_path(request: Request) -> str:
+    path = request.scope["path"]
+    prefix = request.scope.get("root_path", "").rstrip("/")
+    return path[len(prefix):] if prefix and path.startswith(prefix + "/") else path
+
 
 
 class MessageInput(BaseModel):
@@ -141,7 +165,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             resolve_owner(request)
         except HTTPException as exc:
             if exc.status_code == 401:
-                return RedirectResponse("/login")
+                # 相对跳转：挂在前缀下（如 /aurora/）时也能落到同前缀的登录页
+                return RedirectResponse("login")
             raise
         return FileResponse(web / "index.html")
 
@@ -193,12 +218,13 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     def validate_local_request(request: Request) -> Response | None:
         host = request.headers.get("host", "")
         origin = request.headers.get("origin")
-        if not re.fullmatch(r"(?:localhost|127[.]0[.]0[.]1)(?::[0-9]+)?", host) or (
-            origin is not None and origin != f"http://{host}"
+        if not _host_allowed(host) or (
+            origin is not None and origin != f"{request.url.scheme}://{host}"
         ):
-            return _error(403, "local_access_only", "仅允许本机同源访问")
+            return _error(403, "local_access_only", "仅允许已配置的主机同源访问")
+        path = _route_path(request)
         if request.method == "POST" and re.fullmatch(
-            r"/api/v1/auth/(?:register|login|delete(?:/verify)?)", request.url.path,
+            r"/api/v1/auth/(?:register|login|delete(?:/verify)?)", path,
         ):
             mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             length = request.headers.get("content-length", "")
@@ -207,7 +233,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             ):
                 return _error(422, "invalid_credentials", "请输入有效的昵称和密码")
         if request.method == "POST" and re.fullmatch(
-            r"/api/v1/sessions/[^/]+/messages", request.url.path,
+            r"/api/v1/sessions/[^/]+/messages", path,
         ):
             mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             length = request.headers.get("content-length", "")
@@ -216,7 +242,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             ):
                 return _error(422, "invalid_request", "请输入有效的消息文本")
         if request.method == "POST" and re.fullmatch(
-            r"/api/v1/sessions/[^/]+/images", request.url.path,
+            r"/api/v1/sessions/[^/]+/images", path,
         ):
             mime = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             length = request.headers.get("content-length", "")
@@ -228,7 +254,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
-        if request.url.path in {"/api/v1/auth/register", "/api/v1/auth/login",
+        if _route_path(request) in {"/api/v1/auth/register", "/api/v1/auth/login",
                                 "/api/v1/auth/delete", "/api/v1/auth/delete/verify"}:
             return _error(422, "invalid_credentials", "请输入有效的昵称和密码")
         return _error(422, "invalid_request", "请输入有效的消息文本")
@@ -335,7 +361,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
         return Response(status_code=204)
 
     @app.get(messages)
-    def get_messages(session_id: str, owner_id: str = Depends(resolve_owner)) -> dict:
+    def get_messages(session_id: str, request: Request, owner_id: str = Depends(resolve_owner)) -> dict:
         with closing(sqlite3.connect(database)) as db:
             session_title(db, session_id, owner_id)
             rows = db.execute(
@@ -348,7 +374,8 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
             if kind != "text":
                 turn.update(kind=kind, image_id=image_id)
             if kind == "image":
-                turn["image"] = f"{sessions}/{quote(session_id, safe='')}/images/{quote(image_id, safe='')}"
+                prefix = request.scope.get("root_path", "").rstrip("/")
+                turn["image"] = f"{prefix}{sessions}/{quote(session_id, safe='')}/images/{quote(image_id, safe='')}"
             if display_content is not None:
                 turn["display_content"] = display_content
             if confirmed is not None:
@@ -486,6 +513,7 @@ def main() -> None:
     """启动仅监听回环地址的单进程开发服务器。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--root-path", default="", help="反向代理剥离的公网路径前缀，例如 /aurora")
     parser.add_argument("--log-level", choices=("info", "debug"), default="info")
     parser.add_argument("--database", type=Path, default=Path("data/local/chat.sqlite3"))
     parser.add_argument("--index", type=Path, default=Path("data/index"))
@@ -496,6 +524,7 @@ def main() -> None:
         _LOG.warning("课件索引加载失败，聊天接口暂未就绪")
         store = None
     uvicorn.run(create_app(args.database, store, owner_id=None), host="127.0.0.1", port=args.port, workers=1,
+                root_path=args.root_path,
                 log_level=args.log_level)
 
 

@@ -23,7 +23,10 @@ def test_api_int_011__account_login_and_session_isolation(tmp_path, http_request
     app = api.create_app(tmp_path / "chat.sqlite3", VectorStore(), owner_id=None)
     sessions = "/api/v1/sessions"
     auth = "/api/v1/auth"
-    assert http_request(app, "GET", "/", raw=True).history[0].headers["location"] == "/login"
+    # 重定向用相对地址，带前缀部署（/aurora/）时也落在同前缀的登录页
+    unauth = http_request(app, "GET", "/", raw=True)
+    assert unauth.history[0].headers["location"] == "login"
+    assert str(unauth.url.path) == "/login"
     assert http_request(app, "GET", sessions) == (
         401, {"error": {"code": "authentication_required", "message": "请先登录"}},
     )
@@ -150,8 +153,9 @@ def test_api_int_009__request_id_links_agent_failure_trace(
 def http_request():
     # Windows 在初始化事件循环时建立内部唤醒通道，先于函数级网络防线完成。
     with start_blocking_portal() as portal:
-        def request(app, method, path, body=None, *, raw=False, **headers):
-            client = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False)
+        def request(app, method, path, body=None, *, raw=False, base_url="http://127.0.0.1",
+                    root_path="", **headers):
+            client = TestClient(app, base_url=base_url, root_path=root_path, raise_server_exceptions=False)
             client.portal = portal
             try:
                 response = client.request(method, path, json=body, headers=headers)
@@ -362,8 +366,9 @@ def test_api_int_005__serves_chat_page_and_assets(tmp_path, http_request):
     page = http_request(app, "GET", "/", raw=True)
     assert page.status_code == 200
     assert page.headers["content-type"].startswith("text/html")
-    assert 'href="/assets/chat.css"' in page.text
-    assert 'src="/assets/chat.js"' in page.text
+    # 资源用相对地址引用，页面挂在根路径或子路径（/aurora/）下都能取到
+    assert 'href="assets/chat.css"' in page.text
+    assert 'src="assets/chat.js"' in page.text
 
     script = http_request(app, "GET", "/assets/chat.js", raw=True)
     assert script.status_code == 200
@@ -537,3 +542,33 @@ def test_api_int_008__confirmed_draft_uses_text_pipeline(tmp_path, monkeypatch, 
         {"role": "assistant", "content": "计算结果"},
     ]
     assert http_request(app, "POST", f"{path}/messages", body)[0] == 409
+
+
+def test_api_int_014__reverse_proxy_prefix_and_origin(tmp_path, http_request, monkeypatch):
+    app = api.create_app(tmp_path / "chat.sqlite3", None)
+    proxy = {"base_url": "https://aurora.example.com", "root_path": "/aurora"}
+    status, body = http_request(app, "GET", "/aurora/", **proxy)
+    assert status == 403
+    assert body["error"]["code"] == "local_access_only"
+
+    monkeypatch.setattr(api, "_ALLOWED_HOSTS", {"aurora.example.com"})
+    allowed = http_request(app, "GET", "/aurora/", raw=True, **proxy)
+    assert allowed.status_code == 200
+    assert allowed.headers["content-type"].startswith("text/html")
+
+    for origin in ("https://other.example.com", "http://aurora.example.com"):
+        assert http_request(app, "POST", "/aurora/api/v1/sessions", origin=origin, **proxy)[0] == 403
+
+    same_origin = {"origin": proxy["base_url"], **proxy}
+    status, session = http_request(app, "POST", "/aurora/api/v1/sessions", **same_origin)
+    assert status == 201
+    path = f"/aurora/api/v1/sessions/{session['session_id']}"
+    assert http_request(app, "POST", f"{path}/images", **same_origin)[0] == 422
+    monkeypatch.setattr(vision, "extract_circuit", lambda *_: vision.Extraction("识别结果", [], False))
+    status, draft = http_request(app, "POST", f"{path}/images", {"image": IMAGE}, **same_origin)
+    assert status == 200
+    status, history = http_request(app, "GET", f"{path}/messages", **proxy)
+    assert status == 200
+    image_url = history["messages"][0]["image"]
+    assert image_url == f"{path}/images/{draft['image_id']}"
+    assert http_request(app, "GET", image_url, raw=True, **proxy).content == base64.b64decode(IMAGE.split(",", 1)[1])

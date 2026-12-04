@@ -16,7 +16,7 @@
 
 Aurora 是一个面向《模拟电子技术》课程的命令行智能助教原型。它将用户问题分类后分派到不同处理链路：数值计算题进入 Tool Use，知识问答进入 RAG，超出课程范围的问题进入固定降级回答。
 
-当前核心编排入口是 `aurora.pipeline.run()`。本机聊天服务使用 FastAPI 和 Uvicorn，根路由提供同源聊天页面。账号、登录态和聊天会话保存在 SQLite，HTTP 层按账号隔离会话。完整 Pipeline 也可由 demo 和评测脚本调用。
+当前核心编排入口是 `aurora.pipeline.run()`。聊天服务使用 FastAPI 和 Uvicorn，根路由提供同源聊天页面。公网入口可通过 [nginx 子路径反代](deployment.md) 提供。账号、登录态和聊天会话保存在 SQLite，HTTP 层按账号隔离会话。完整 Pipeline 也可由 demo 和评测脚本调用。
 
 
 ## 2. 技术栈

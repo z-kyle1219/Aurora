@@ -79,7 +79,7 @@
 | `422` | `invalid_request` | 请求体缺字段、类型错误或内容为空白 |
 | `401` | `authentication_required` | 缺少有效登录态 |
 | `401` | `invalid_credentials` | 登录时昵称不存在或密码不匹配，统一提示「昵称或密码错误」 |
-| `403` | `local_access_only` | 本机服务收到非回环 Host 或跨源请求 |
+| `403` | `local_access_only` | Host 未放行或 Origin 与请求不同源 |
 | `404` | `session_not_found` | 会话不存在、已删除或属于其他用户 |
 | `503` | `service_not_ready` | 索引或必要配置未就绪 |
 | `502` | `upstream_error` | 可识别的上游请求或模型响应失败 |

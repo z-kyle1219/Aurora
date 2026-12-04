@@ -1,4 +1,4 @@
-const registering = window.location.pathname === "/register";
+const registering = window.location.pathname.endsWith("/register");
 const form = document.querySelector("#auth-form");
 const submit = form.querySelector("button");
 const status = document.querySelector("#auth-status");
@@ -11,7 +11,7 @@ if (registering) {
   submit.textContent = "注册";
   password.autocomplete = "new-password";
   password.minLength = 8;
-  switchPage.href = "/login";
+  switchPage.href = "login";
   switchPage.textContent = "返回登录";
 }
 
@@ -44,7 +44,7 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "";
   try {
     const action = registering ? "register" : "login";
-    const response = await fetch(`/api/v1/auth/${action}`, {
+    const response = await fetch(`api/v1/auth/${action}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(Object.fromEntries(new FormData(form))),
@@ -53,7 +53,7 @@ form.addEventListener("submit", async (event) => {
       status.textContent = (await response.json()).error.message;
       return;
     }
-    window.location.replace("/");
+    window.location.replace("./");
   } catch {
     status.textContent = registering ? "注册请求失败，请重试" : "登录请求失败，请重试";
   } finally {

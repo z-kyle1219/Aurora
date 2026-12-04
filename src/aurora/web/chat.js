@@ -1,4 +1,4 @@
-const api = "/api/v1/sessions";
+const api = "api/v1/sessions";
 const byId = (id) => document.getElementById(id);
 const history = byId("history");
 const transcript = byId("transcript");
@@ -265,7 +265,7 @@ function syncSendState() {
 
 async function request(url, options) {
   const response = await fetch(url, options);
-  if (response.status === 401) window.location.replace("/login");
+  if (response.status === 401) window.location.replace("login");
   if (response.status === 204) return;
   const body = await response.json();
   if (!response.ok) {
@@ -1273,7 +1273,7 @@ async function start() {
   setBusy(true);
   let feedback = "无法加载登录信息，刷新页面可重试";
   try {
-    const account = await request("/api/v1/auth/me");
+    const account = await request("api/v1/auth/me");
     byId("account-name").textContent = account.nickname;
     byId("account-settings").hidden = false;
     feedback = "无法加载历史会话，刷新页面可重试";
@@ -1335,7 +1335,7 @@ async function checkDeletePassword() {
   const password = deleteAccountPassword.value;
   if (!password) return;
   try {
-    await passwordRequest("/api/v1/auth/delete/verify", password);
+    await passwordRequest("api/v1/auth/delete/verify", password);
     if (check === passwordCheck && deleteAccountDialog.open) deleteAccountConfirm.hidden = false;
   } catch (error) {
     if (check === passwordCheck && deleteAccountDialog.open) {
@@ -1379,8 +1379,8 @@ deleteAccountForm.addEventListener("submit", async (event) => {
   deleteAccountPassword.readOnly = true;
   deleteAccountStatus.textContent = "";
   try {
-    await passwordRequest("/api/v1/auth/delete", deleteAccountPassword.value);
-    window.location.replace("/login");
+    await passwordRequest("api/v1/auth/delete", deleteAccountPassword.value);
+    window.location.replace("login");
   } catch (error) {
     deleteAccountStatus.textContent = error.code ? error.message : "删除失败，请重试";
   } finally {
@@ -1408,8 +1408,8 @@ logoutConfirm.addEventListener("click", async () => {
   logoutCancel.disabled = true;
   logoutStatus.textContent = "";
   try {
-    await request("/api/v1/auth/logout", { method: "POST" });
-    window.location.replace("/login");
+    await request("api/v1/auth/logout", { method: "POST" });
+    window.location.replace("login");
   } catch (error) {
     logoutStatus.textContent = error.code ? error.message : "退出失败，请重试";
     logoutConfirm.disabled = false;
