@@ -54,10 +54,16 @@ Aurora 目前只做模拟电子技术的五个分支，边界写死在这里，�
 
 ## 架构
 
-![Aurora 架构：Router 分流 → 五条链路 → 结构化报告](docs/architecture.png)
+![Aurora 架构：入口与会话层 → 实时问答主链（改写 / Router / 7 条分支 / 收口）→ 能力层 → 旁路与离线依赖](docs/architecture-v3.png)
 
-学生问题先由 `route_circuit` 打类型标签，再按标签分派到五条链路（opamp 走 tool use + 校验回环，
-feedback / power / concept 走 RAG + 对应提示词，超纲问题降级），最后汇总成「类型 → 判据 → 计算 → 结论」的结构化报告。
+入口只有一个：`rewrite_question()` 先把追问还原成独立问题，`route_circuit` 一次给出主意图与电路类型，
+再按「意图优先」分派——解释/学习建议直答、缺条件先追问、资料定位走检索核对、超纲降级；
+`opamp` 走工具 + 电压校验回环，`feedback` / `power` / `concept` 的分析题走「检索 + 工具」的通用分析链路，
+概念问答走 RAG + 专题提示词。七条分支在同一个收口点写回 Session 并返回统一结果 dict。
+
+图分四个分区：**①入口与会话层**（聊天页 → 认证与会话所有权 → FastAPI 路由 → SQLite）、**②实时问答主链**（Session → 改写 → Router → 7 条分支 → 收口）、**③能力层**（Agent 回环 / RAG 三步 / 工具与校验）、**④旁路与离线依赖**（图片预处理、离线双索引、评测）。实线为在线调用，虚线为可选旁路或离线依赖。
+
+矢量源文件是 `docs/architecture-v3.svg`（改图直接改它，PNG 由它 2x 渲染）；`docs/architecture-v1.png` 是最早的「五条链路」版本，留作对比。
 
 分层的意义：**能力层只做一件事、能单独测；编排层只做决策。**
 

@@ -1,0 +1,309 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="1400" viewBox="0 0 1720 1400" font-family="'Microsoft YaHei','PingFang SC','Noto Sans SC',sans-serif">
+<defs>
+<marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="#94a3b8"/></marker>
+<marker id="ar2" markerWidth="9" markerHeight="9" refX="7" refY="3.2" orient="auto"><path d="M0,0 L7,3.2 L0,6.4 z" fill="#f59e0b"/></marker>
+</defs>
+<rect width="1720" height="1400" fill="#ffffff"/>
+
+<!-- ================= header ================= -->
+<text x="48" y="46" font-size="26" font-weight="700" fill="#0f172a">Aurora · 电路分析智能体 —— 当前运行架构与完整调用链</text>
+<text x="48" y="74" font-size="12.5" fill="#64748b">依据 src/aurora 实际分支绘制：入口只有一个 pipeline.run()，7 条分支按「意图优先、类型兜底」分派，能力层单独可测，全链路可评测</text>
+<text x="1672" y="38" font-size="11" fill="#64748b" text-anchor="end">—— 实线：在线调用 / 数据流　┄┄ 虚线：可选旁路或离线依赖</text>
+<text x="1672" y="58" font-size="11" fill="#64748b" text-anchor="end">彩色卡片 = 代码里 if / elif 的 7 条分支，条件与提示词归属逐条对齐源码</text>
+<text x="1672" y="78" font-size="11" fill="#94a3b8" text-anchor="end">图内不画未实现能力（流式、rerank、阈值、CI）</text>
+
+<!-- ================= band 1: entry ================= -->
+<text x="48" y="114" font-size="14"><tspan font-weight="700" fill="#2563eb">① 用户入口与会话层</tspan><tspan font-size="12.5" fill="#64748b">　HTTP 层：账号 → 路由 → 持久化，每一步都可单独失败并可观测</tspan></text>
+
+<rect x="48" y="128" width="273" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="68" y="152" font-size="12.5" font-weight="700" fill="#0f172a">浏览器聊天页</text>
+<text x="68" y="176" font-size="11" fill="#334155">单页 HTML / JS（同源）</text>
+<text x="68" y="194" font-size="11" fill="#334155">Markdown + KaTeX 渲染</text>
+<text x="68" y="212" font-size="11" fill="#334155">上传 / 粘贴图 · 复制原文</text>
+
+<rect x="351" y="128" width="273" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="371" y="152" font-size="12.5" font-weight="700" fill="#0f172a">身份认证 · 会话所有权</text>
+<text x="371" y="176" font-size="11" fill="#334155">昵称 + 密码（scrypt 哈希）</text>
+<text x="371" y="194" font-size="11" fill="#334155">cookie 登录态，每请求校验 owner</text>
+<text x="371" y="212" font-size="11" fill="#334155">注销 = 软删除关联数据</text>
+
+<rect x="654" y="128" width="273" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="674" y="152" font-size="12.5" font-weight="700" fill="#0f172a">FastAPI 路由（api.py）</text>
+<text x="674" y="176" font-size="11" fill="#334155">POST /messages · /images</text>
+<text x="674" y="194" font-size="11" fill="#334155">/sessions · /messages（读）</text>
+<text x="674" y="212" font-size="11" fill="#334155">/health · /ready 就绪检查</text>
+
+<rect x="957" y="128" width="273" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="977" y="152" font-size="12.5" font-weight="700" fill="#0f172a">SQLite 持久化</text>
+<text x="977" y="176" font-size="11" fill="#334155">sessions / messages / attachments</text>
+<text x="977" y="194" font-size="11" fill="#334155">同会话串行（session_operation）</text>
+<text x="977" y="212" font-size="11" fill="#334155">deleted_at 软删除，不物理删</text>
+
+<path d="M321,182 H347" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M624,182 H650" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M927,182 H953" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+
+<rect x="1262" y="128" width="410" height="108" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="1282" y="152" font-size="12.5" font-weight="700" fill="#1e40af">统一约定</text>
+<text x="1282" y="174" font-size="11" fill="#1e3a8a">· 每请求一个 X-Request-ID，串起分支与失败日志</text>
+<text x="1282" y="192" font-size="11" fill="#1e3a8a">· 统一错误映射：4xx / 5xx + code，前端只读一套</text>
+<text x="1282" y="210" font-size="11" fill="#1e3a8a">· 首问后自动生成会话标题（_generate_title）</text>
+<text x="1282" y="228" font-size="11" fill="#1e3a8a">· 回复附 circuit_type 与 retrieval_sources</text>
+
+<text x="48" y="252" font-size="11" fill="#64748b">API 只把 kind='text' 的消息按 seq 顺序拼成 Session(history)；图片与识别描述另存 attachments，确认后才拼进文字题。所有分支都在同一个收口点写回。</text>
+
+<!-- ================= band 2: pipeline ================= -->
+<text x="48" y="276" font-size="14"><tspan font-weight="700" fill="#2563eb">② 实时问答主链</tspan><tspan font-size="12.5" fill="#64748b">　pipeline.run(question, store, session)：一次改写、两处消费</tspan></text>
+
+<rect x="48" y="310" width="1624" height="460" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
+
+<rect x="68" y="326" width="180" height="84" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="84" y="344" font-size="12" font-weight="700" fill="#0f172a">Session 恢复历史</text>
+<text x="84" y="366" font-size="10.5" fill="#475569">SQLite · kind='text'</text>
+<text x="84" y="384" font-size="10.5" fill="#475569">按 seq 顺序还原</text>
+<text x="84" y="402" font-size="10.5" fill="#94a3b8">（问答纯文本对）</text>
+
+<rect x="272" y="326" width="500" height="84" rx="9" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="290" y="344" font-size="12.5" font-weight="700" fill="#1e40af">S1 · rewrite_question() → standalone</text>
+<text x="290" y="366" font-size="10.5" fill="#334155">① 仅追问调用（首轮跳过）；异常 / 空 / 超 500 字 → 回退原问题</text>
+<text x="290" y="384" font-size="10.5" fill="#b45309">② 只喂 Router 与检索，不进生成侧 —— 改写有损，会拿错数值去算</text>
+<text x="290" y="402" font-size="10.5" fill="#b45309">③ 不进 Session：不是人说的话，不进 messages</text>
+
+<rect x="796" y="326" width="856" height="84" rx="9" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="814" y="344" font-size="12.5"><tspan font-weight="700" fill="#1e40af">S2 · route(standalone)</tspan><tspan font-size="10.5" fill="#64748b">　LLM 强制 tool_choice 调 route_circuit，一次同时返回主意图与电路类型</tspan></text>
+<text x="814" y="364" font-size="10.5" fill="#334155">无 tool_calls / JSON 解析失败 / 非法标签 → 回退 concept；confidence 只记录，不做阈值二次确认</text>
+<rect x="814" y="376" width="88" height="22" rx="11" fill="#dbeafe"/>
+<text x="858" y="391" font-size="10" fill="#1e40af" text-anchor="middle">intent × 5</text>
+<rect x="910" y="376" width="116" height="22" rx="11" fill="#dbeafe"/>
+<text x="968" y="391" font-size="10" fill="#1e40af" text-anchor="middle">circuit_type × 5</text>
+<rect x="1034" y="376" width="92" height="22" rx="11" fill="#dbeafe"/>
+<text x="1080" y="391" font-size="10" fill="#1e40af" text-anchor="middle">confidence</text>
+<rect x="1134" y="376" width="76" height="22" rx="11" fill="#dbeafe"/>
+<text x="1172" y="391" font-size="10" fill="#1e40af" text-anchor="middle">reason</text>
+<rect x="1218" y="376" width="180" height="22" rx="11" fill="#fef3c7"/>
+<text x="1308" y="391" font-size="10" fill="#92400e" text-anchor="middle">clarification（仅 analyze）</text>
+<rect x="1406" y="376" width="228" height="22" rx="11" fill="#f1f5f9"/>
+<text x="1520" y="391" font-size="10" fill="#475569" text-anchor="middle">→ 进入下方 7 条分支之一</text>
+
+<path d="M248,368 H268" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M772,368 H792" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+
+<!-- SQLite -> Session -->
+<path d="M1093,236 V290 H158 V322" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<text x="1078" y="284" font-size="10.5" fill="#64748b" text-anchor="end">读 SQLite 重建 Session（问答纯文本历史）</text>
+
+<text x="68" y="436" font-size="12.5"><tspan font-weight="700" fill="#475569">S3 · 意图优先分派</tspan><tspan font-size="11.5" fill="#64748b">　先判 intent；opamp 的判断排在 analyze 之前，所以运放分析题不会走检索</tspan></text>
+
+<path d="M1224,410 V446" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M176,446 H1544" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M176,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M404,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M632,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M860,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M1088,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M1316,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M1544,446 V456" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+
+<!-- branch 1 fallback -->
+<rect x="68" y="458" width="216" height="190" rx="10" fill="#f9fafb" stroke="#d1d5db"/>
+<rect x="78" y="470" width="196" height="22" rx="11" fill="#e5e7eb"/>
+<text x="176" y="485" font-size="10.5" font-weight="700" fill="#374151" text-anchor="middle">fallback · 降级</text>
+<text x="78" y="508" font-size="10.5" fill="#4b5563">触发：intent = out_of_scope</text>
+<text x="78" y="524" font-size="10.5" fill="#4b5563">或 intent 缺失且</text>
+<text x="78" y="540" font-size="10.5" fill="#4b5563">circuit_type = fallback</text>
+<text x="78" y="566" font-size="11" font-weight="700" fill="#111827">做法：fallback_answer()</text>
+<text x="78" y="582" font-size="10.5" fill="#4b5563">固定模板：能力清单</text>
+<text x="78" y="598" font-size="10.5" fill="#4b5563">+ 学习路径（用原话）</text>
+<text x="78" y="624" font-size="10.5" fill="#374151">要点：不检索、不调生成</text>
+<text x="78" y="638" font-size="10.5" fill="#6b7280">宁说不会，不硬编</text>
+
+<!-- branch 2 clarification -->
+<rect x="296" y="458" width="216" height="190" rx="10" fill="#fffbeb" stroke="#fcd34d"/>
+<rect x="306" y="470" width="196" height="22" rx="11" fill="#fef3c7"/>
+<text x="404" y="485" font-size="10.5" font-weight="700" fill="#92400e" text-anchor="middle">clarification · 追问</text>
+<text x="306" y="508" font-size="10.5" fill="#78350f">触发：intent = analyze</text>
+<text x="306" y="524" font-size="10.5" fill="#78350f">且 clarification 非空</text>
+<text x="306" y="540" font-size="10.5" fill="#78350f">（缺会改变结论的条件）</text>
+<text x="306" y="566" font-size="11" font-weight="700" fill="#111827">做法：直接返回追问</text>
+<text x="306" y="582" font-size="10.5" fill="#78350f">不检索、不生成</text>
+<text x="306" y="598" font-size="10.5" fill="#78350f">用 Router 拟好的那句</text>
+<text x="306" y="624" font-size="10.5" fill="#374151">要点：先问清，再答题</text>
+
+<!-- branch 3 direct -->
+<rect x="524" y="458" width="216" height="190" rx="10" fill="#ecfeff" stroke="#a5f3fc"/>
+<rect x="534" y="470" width="196" height="22" rx="11" fill="#cffafe"/>
+<text x="632" y="485" font-size="10.5" font-weight="700" fill="#155e75" text-anchor="middle">direct · 直答</text>
+<text x="534" y="508" font-size="10.5" fill="#155e75">触发：intent = explain</text>
+<text x="534" y="524" font-size="10.5" fill="#155e75">或 study</text>
+<text x="534" y="540" font-size="10.5" fill="#155e75">（概念解释 / 学习建议）</text>
+<text x="534" y="566" font-size="11" font-weight="700" fill="#111827">做法：_answer_direct()</text>
+<text x="534" y="582" font-size="10.5" fill="#155e75">原话 + history 直连模型</text>
+<text x="534" y="598" font-size="10.5" fill="#155e75">explain / study 各一套</text>
+<text x="534" y="624" font-size="10.5" fill="#374151">要点：不检索、不编页码</text>
+
+<!-- branch 4 locate -->
+<rect x="752" y="458" width="216" height="190" rx="10" fill="#f0fdfa" stroke="#99f6e4"/>
+<rect x="762" y="470" width="196" height="22" rx="11" fill="#ccfbf1"/>
+<text x="860" y="485" font-size="10.5" font-weight="700" fill="#115e59" text-anchor="middle">locate · 定位</text>
+<text x="762" y="508" font-size="10.5" fill="#115e59">触发：intent = locate</text>
+<text x="762" y="524" font-size="10.5" fill="#115e59">（要教材 / 课件出处，</text>
+<text x="762" y="540" font-size="10.5" fill="#115e59">或指定资料作答）</text>
+<text x="762" y="566" font-size="11" font-weight="700" fill="#111827">做法：ask_rag() +</text>
+<text x="762" y="582" font-size="10.5" fill="#115e59">LOCATE_PROMPT</text>
+<text x="762" y="598" font-size="10.5" fill="#115e59">只报片段中明确的页码</text>
+<text x="762" y="624" font-size="10.5" fill="#374151">要点：相似片段不算找到</text>
+<text x="762" y="638" font-size="10.5" fill="#6b7280">无索引 → 说明无法核对</text>
+
+<!-- branch 5 opamp -->
+<rect x="980" y="458" width="216" height="190" rx="10" fill="#f5f3ff" stroke="#ddd6fe"/>
+<rect x="990" y="470" width="196" height="22" rx="11" fill="#ede9fe"/>
+<text x="1088" y="485" font-size="10.5" font-weight="700" fill="#5b21b6" text-anchor="middle">opamp · 工具 + 校验</text>
+<text x="990" y="508" font-size="10.5" fill="#5b21b6">触发：circuit_type</text>
+<text x="990" y="524" font-size="10.5" fill="#5b21b6">= opamp（优先于 analyze）</text>
+<text x="990" y="540" font-size="10.5" fill="#5b21b6">比例 / 求和 / 积分 / 微分</text>
+<text x="990" y="566" font-size="11" font-weight="700" fill="#111827">做法：run_agent()</text>
+<text x="990" y="582" font-size="10.5" fill="#5b21b6">validators = 运放电压校验</text>
+<text x="990" y="598" font-size="10.5" fill="#5b21b6">不检索课件，直接解题</text>
+<text x="990" y="624" font-size="10.5" fill="#374151">要点：超 ±15V 判饱和</text>
+<text x="990" y="638" font-size="10.5" fill="#6b7280">并钳位到 ±15V</text>
+
+<!-- branch 6 general -->
+<rect x="1208" y="458" width="216" height="190" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+<rect x="1218" y="470" width="196" height="22" rx="11" fill="#d1fae5"/>
+<text x="1316" y="485" font-size="10.5" font-weight="700" fill="#065f46" text-anchor="middle">general · 检索 + 工具</text>
+<text x="1218" y="508" font-size="10.5" fill="#065f46">触发：intent = analyze</text>
+<text x="1218" y="524" font-size="10.5" fill="#065f46">且 circuit_type 非 opamp</text>
+<text x="1218" y="540" font-size="10.5" fill="#065f46">（feedback / power / concept）</text>
+<text x="1218" y="566" font-size="11" font-weight="700" fill="#111827">做法：retrieve(standalone)</text>
+<text x="1218" y="582" font-size="10.5" fill="#065f46">→ build_context</text>
+<text x="1218" y="598" font-size="10.5" fill="#065f46">→ run_agent(带参考资料)</text>
+<text x="1218" y="624" font-size="10.5" fill="#374151">要点：通用提示词 + 专题</text>
+<text x="1218" y="638" font-size="10.5" fill="#6b7280">规则；有计算器无校验</text>
+
+<!-- branch 7 rag -->
+<rect x="1436" y="458" width="216" height="190" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+<rect x="1446" y="470" width="196" height="22" rx="11" fill="#dbeafe"/>
+<text x="1544" y="485" font-size="10.5" font-weight="700" fill="#1e40af" text-anchor="middle">rag · 学伴问答</text>
+<text x="1446" y="508" font-size="10.5" fill="#1e40af">触发：其余情况</text>
+<text x="1446" y="524" font-size="10.5" fill="#1e40af">（概念问答兜底，含</text>
+<text x="1446" y="540" font-size="10.5" fill="#1e40af">虚短虚断、电流源）</text>
+<text x="1446" y="566" font-size="11" font-weight="700" fill="#111827">做法：ask_rag() + 专题</text>
+<text x="1446" y="582" font-size="10.5" fill="#1e40af">提示词：负反馈决策树 /</text>
+<text x="1446" y="598" font-size="10.5" fill="#1e40af">稳压链式 / concept 默认</text>
+<text x="1446" y="624" font-size="10.5" fill="#374151">要点：返回 hits 供前端</text>
+<text x="1446" y="638" font-size="10.5" fill="#6b7280">展示引用来源</text>
+
+<!-- collector -->
+<path d="M176,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M404,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M632,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M860,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M1088,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M1316,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M1544,648 V662" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M176,662 H1544" fill="none" stroke="#94a3b8" stroke-width="1.4"/>
+<path d="M860,662 V674" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+
+<rect x="68" y="676" width="1584" height="66" rx="9" fill="#ecfdf5" stroke="#6ee7b7"/>
+<text x="88" y="698" font-size="12.5"><tspan font-weight="700" fill="#065f46">S4 · 统一收口</tspan><tspan fill="#047857">　answer 非空校验（否则 RuntimeError，本轮不写会话）→ session.add_turn(学生原话, answer)</tspan></text>
+<text x="88" y="718" font-size="11" fill="#0f766e">→ 写回 SQLite（消息 + 标题）→ AssistantReply(content, title, circuit_type, retrieval_sources)</text>
+<text x="88" y="734" font-size="10.5" fill="#047857">返回 dict：answer · circuit_type · intent · confidence · reason · standalone · clarification · trace · hits</text>
+
+<!-- ================= band 3: capabilities ================= -->
+<text x="48" y="800" font-size="14"><tspan font-weight="700" fill="#2563eb">③ 能力层</tspan><tspan font-size="12.5" fill="#64748b">　被②调用，不自己做决策；三块都能单独跑、单独测</tspan></text>
+
+<rect x="48" y="812" width="525" height="252" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="68" y="836" font-size="13"><tspan font-weight="700" fill="#0f172a">agent.py · run_agent()</tspan><tspan font-size="10.5" fill="#64748b">　手写回环（不用 LangChain），最多 5 轮</tspan></text>
+
+<rect x="180" y="848" width="373" height="30" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+<text x="366" y="867" font-size="10.5" fill="#4c1d95" text-anchor="middle">① 发 messages + tools（+ 参考资料）</text>
+<rect x="180" y="888" width="373" height="30" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+<text x="366" y="907" font-size="10.5" fill="#4c1d95" text-anchor="middle">② 模型返回 tool_calls（点菜，未执行）</text>
+<rect x="180" y="928" width="373" height="30" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+<text x="366" y="947" font-size="10.5" fill="#4c1d95" text-anchor="middle">③ execute_tool(name, args) 真正执行</text>
+<rect x="180" y="968" width="373" height="30" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+<text x="366" y="987" font-size="10.5" fill="#4c1d95" text-anchor="middle">④ validator 检查 → 追加「[合理性校验] 警告」</text>
+<rect x="180" y="1008" width="373" height="30" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+<text x="366" y="1027" font-size="10.5" fill="#4c1d95" text-anchor="middle">⑤ 作为 tool 消息回传，回到 ②</text>
+
+<path d="M366,878 V886" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M366,918 V926" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M366,958 V966" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M366,998 V1006" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M180,1023 H140 V903 H176" fill="none" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#ar)"/>
+<text x="132" y="968" font-size="10" fill="#7c3aed" text-anchor="end">循环</text>
+<text x="68" y="1052" font-size="10.5" fill="#64748b">② 无 tool_calls → 返回终答 + trace；5 轮耗尽 / 截断 → RuntimeError（不写会话）</text>
+
+<rect x="597" y="812" width="525" height="252" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="617" y="836" font-size="13"><tspan font-weight="700" fill="#0f172a">rag.py · ask_rag()</tspan><tspan font-size="10.5" fill="#64748b">　R 检索 → A 增强 → G 生成</tspan></text>
+
+<rect x="700" y="846" width="402" height="32" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="901" y="866" font-size="10.5" fill="#1e40af" text-anchor="middle">R · encode_query（BGE 查询前缀）</text>
+<rect x="700" y="892" width="402" height="32" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="901" y="912" font-size="10.5" fill="#1e40af" text-anchor="middle">R · VectorStore.search 点积 top-k（默认 3）</text>
+<rect x="700" y="938" width="402" height="32" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="901" y="958" font-size="10.5" fill="#1e40af" text-anchor="middle">A · build_context（带来源标注）</text>
+<rect x="700" y="984" width="402" height="32" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+<text x="901" y="1004" font-size="10.5" fill="#1e40af" text-anchor="middle">G · DeepSeek（temp 0.3）→ (answer, hits)</text>
+
+<path d="M901,878 V890" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M901,924 V936" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+<path d="M901,970 V982" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#ar)"/>
+
+<text x="617" y="1040" font-size="10.5" fill="#64748b">索引为空 / 无命中 → 返回提示文本（这条会照常写入会话）</text>
+<text x="617" y="1056" font-size="10.5" fill="#64748b">system_prompt 可覆盖：同一套检索，只换「怎么引导模型」</text>
+
+<rect x="1146" y="812" width="526" height="252" rx="10" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="1166" y="836" font-size="13"><tspan font-weight="700" fill="#0f172a">tools.py · 计算与校验</tspan><tspan font-size="10.5" fill="#64748b">　纯函数，不碰 LLM</tspan></text>
+
+<text x="1166" y="866" font-size="11" font-weight="700" fill="#111827">calculate_expression()</text>
+<text x="1166" y="884" font-size="10.5" fill="#334155">ast 白名单求值，拒绝 eval()；属性 / 下标 / 未知函数一律拒</text>
+<text x="1166" y="900" font-size="10.5" fill="#334155">上界：300 字符 · 指数 ≤1000 · 结果 ≤10 万 bit</text>
+
+<text x="1166" y="936" font-size="11" font-weight="700" fill="#111827">validate_opamp_output()</text>
+<text x="1166" y="954" font-size="10.5" fill="#334155">结果超 ±15V → 返回饱和与钳位警告，进入 ④ 的回环</text>
+<text x="1166" y="970" font-size="10.5" fill="#b45309">只在 opamp 分支挂载；电压值写死 15V，不读题目参数</text>
+
+<text x="1166" y="1006" font-size="11" font-weight="700" fill="#111827">错误边界</text>
+<text x="1166" y="1024" font-size="10.5" fill="#334155">预期错误（语法 / 除零 / 溢出 / 参数不匹配）转成</text>
+<text x="1166" y="1040" font-size="10.5" fill="#334155">「计算失败：…」交还模型，不穿出工具边界中断流水线</text>
+
+<!-- ================= band 4 ================= -->
+<text x="48" y="1094" font-size="14"><tspan font-weight="700" fill="#2563eb">④ 旁路预处理 · 离线知识库 · 评测</tspan><tspan font-size="12.5" fill="#64748b">　不进主链的三块：图片先转文字、索引离线建、质量离线评</tspan></text>
+
+<rect x="48" y="1106" width="652" height="238" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-dasharray="6 4"/>
+<text x="68" y="1130" font-size="13" font-weight="700" fill="#92400e">图片预处理（旁路 · 可选）</text>
+<text x="68" y="1148" font-size="10.5" fill="#a16207">输出是普通文字消息，和文字题走同一个 POST /messages，主链不再区分图文</text>
+<text x="68" y="1174" font-size="11" fill="#78350f">① POST /images：上传 / 粘贴（PNG · JPEG · WebP，≤ 5MB）</text>
+<text x="68" y="1198" font-size="11" fill="#78350f">② decode_image()：MIME + 体积 + 文件签名三重校验</text>
+<text x="68" y="1222" font-size="11" fill="#78350f">③ vision.extract_circuit()：独立视觉模型，只读图不解题</text>
+<text x="68" y="1246" font-size="11" fill="#78350f">④ 结构化草稿：题干 / 元件参数 / 连接关系 / 电源极性 / 不确定项</text>
+<text x="68" y="1270" font-size="11" fill="#78350f">⑤ 学生在聊天页核对、补充、更正（「以此为准」）</text>
+<text x="68" y="1294" font-size="11" fill="#78350f">⑥ POST /messages（带 image_id）→ 拼成文字题进 ②</text>
+<text x="68" y="1322" font-size="10.5" font-weight="700" fill="#b45309">⚠ 学生确认是解题前置步骤；识别失败写 image_error 消息，不猜、不进主链</text>
+
+<path d="M48,1250 H22 V770 H44" fill="none" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#ar2)"/>
+
+<rect x="724" y="1106" width="456" height="238" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="744" y="1130" font-size="13" font-weight="700" fill="#0f172a">离线知识库（两套索引并存）</text>
+<text x="744" y="1160" font-size="10.5" fill="#334155">课件 .md → chunker（≈600 字，清乱码）</text>
+<text x="744" y="1180" font-size="10.5" fill="#334155">公式卡片 → card_loader（每卡 = 一块）</text>
+<text x="744" y="1200" font-size="10.5" fill="#334155">教材 PDF → OCR（pymupdf 300dpi + tesseract）</text>
+<text x="744" y="1220" font-size="10.5" fill="#334155">　　　　　→ textbook_chunker（按目录页码切）</text>
+<text x="744" y="1242" font-size="10.5" fill="#334155">→ bge-small-zh-v1.5（512 维，本地，归一化）</text>
+<text x="744" y="1262" font-size="10.5" fill="#334155">→ numpy 点积 → data/index · index-textbook</text>
+<text x="744" y="1286" font-size="10.5" fill="#334155">启动 VectorStore.load()，--index 切换</text>
+<text x="744" y="1312" font-size="10.5" fill="#94a3b8">当前无相似度阈值 / 无 rerank / 索引源在仓库外</text>
+
+<rect x="1204" y="1106" width="468" height="238" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+<text x="1224" y="1130" font-size="13" font-weight="700" fill="#0f172a">评测与可观测</text>
+<text x="1224" y="1160" font-size="10.5" fill="#334155">log_event + X-Request-ID：分支 / 失败 / 工具 trace</text>
+<text x="1224" y="1180" font-size="10.5" fill="#334155">eval.py：分类准确率 + 关键词命中（启发式）</text>
+<text x="1224" y="1200" font-size="10.5" fill="#334155">eval_report.py：多采样投票 · LLM-as-judge ·</text>
+<text x="1224" y="1218" font-size="10.5" fill="#334155">　　　　　　　幻觉率 · 引用命中率 · 延迟</text>
+<text x="1224" y="1240" font-size="10.5" fill="#334155">eval_judge_meta.py：裁判一致性 κ / F1 / 混淆矩阵</text>
+<text x="1224" y="1262" font-size="10.5" fill="#334155">tests/：unit · integration · e2e 离线 pytest 套件</text>
+<text x="1224" y="1290" font-size="10.5" fill="#94a3b8">已知边界：同源裁判、12 题单轮评测集、无 CI</text>
+
+<text x="860" y="1376" font-size="11.5" fill="#475569" text-anchor="middle">技术栈　Python 3.14 · uv（依赖锁定）· FastAPI / Uvicorn · DeepSeek（OpenAI 兼容）· bge-small-zh-v1.5 · numpy 手写向量库 · 手写 agent loop</text>
+</svg>
