@@ -40,7 +40,7 @@ def test_pip_int_006__differential_pair_uses_general_calculator(
     result = pipeline.run(question, session=session)
     assert result["circuit_type"] == "concept"
     assert result["intent"] == "analyze"
-    assert result["hits"] is None
+    assert result["hits"] == []
     assert result["trace"][0]["warning"] is None
     assert fake.calls[0]["messages"][-1]["content"] == question
     assert fake.calls[1]["messages"][0]["content"] == pipeline.GENERAL_ANALYSIS_PROMPT
@@ -65,6 +65,74 @@ def _route_info(circuit_type):
 def _fake_hits():
     chunk = Chunk(text="运放遵循虚短与虚断。", source="synthetic-opamp.md", heading="集成运放")
     return [SearchResult(chunk=chunk, score=0.9)]
+
+
+@pytest.mark.parametrize(("circuit_type", "expression", "expected"), [
+    ("feedback", "1/0.02", "50"),
+    ("feedback", None, None),
+    ("power", "12-0.7", "11.3"),
+    ("concept", "2*5", "10"),
+], ids=["feedback-calculation", "feedback-judgment", "power-calculation", "concept-calculation"])
+def test_pip_int_007__analysis_uses_references_and_optional_calculator(
+    monkeypatch, scripted_client_factory, response_factory, message_factory,
+    tool_call_factory, circuit_type, expression, expected,
+):
+    question = "那这道题呢？"
+    standalone = "分析当前电路"
+    session = Session()
+    session.add_turn("请看当前电路", "请说明要分析的量")
+    history = copy.deepcopy(session.context())
+    hits = _fake_hits()
+    store = [object()]
+    responses = []
+    if expression is not None:
+        responses.append(response_factory(message_factory(tool_calls=[tool_call_factory(
+            "calculate_expression", json.dumps({"expr": expression}), call_id="calc",
+        )])))
+    responses.append(response_factory(message_factory(content="分析完成")))
+    fake = scripted_client_factory(responses)
+    monkeypatch.setattr(agent, "get_client", lambda: fake)
+    monkeypatch.setattr(pipeline, "rewrite_question", lambda question, history: standalone)
+    monkeypatch.setattr(pipeline, "route", lambda query: {
+        **_route_info(circuit_type), "intent": "analyze",
+    })
+
+    retrieval_calls = []
+
+    def fake_retrieve(index, query, top_k):
+        retrieval_calls.append((index, query, top_k))
+        return hits
+
+    monkeypatch.setattr(pipeline, "retrieve", fake_retrieve)
+    result = pipeline.run(question, store, top_k=2, session=session)
+
+    assert retrieval_calls == [(store, standalone, 2)]
+    assert result["hits"] is hits
+    assert result["trace"] == ([] if expression is None else [{
+        "tool": "calculate_expression", "arguments": {"expr": expression},
+        "result": expected, "warning": None,
+    }])
+    prompt = fake.calls[0]["messages"][0]["content"]
+    topic_rule = pipeline.ANALYSIS_TOPIC_RULES.get(circuit_type)
+    assert prompt == (
+        pipeline.GENERAL_ANALYSIS_PROMPT + "\n" + topic_rule
+        if topic_rule else pipeline.GENERAL_ANALYSIS_PROMPT
+    )
+    assert fake.calls[0]["messages"][1:-1] == history
+    assert fake.calls[0]["messages"][-1]["content"] == (
+        "【参考资料】\n【课件片段 1】（来源：synthetic-opamp.md）\n"
+        "运放遵循虚短与虚断。\n\n【学生问题】\n" + question
+    )
+    assert fake.calls[0]["tools"] == agent.TOOLS
+    if expression is not None:
+        assert fake.last_call["messages"][-1] == {
+            "role": "tool", "tool_call_id": "calc", "content": expected,
+        }
+    assert session.context() == history + [
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": "分析完成"},
+    ]
+    fake.assert_exhausted()
 
 
 @pytest.mark.parametrize(

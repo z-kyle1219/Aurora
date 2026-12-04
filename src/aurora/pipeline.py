@@ -9,7 +9,8 @@
     - 编排层：本文件，负责「决策」——拿到类型标签后走哪条路、挂什么校验。
 
 意图优先分派。概念解释和学习指导直接生成，资料定位走 RAG，
-题目缺关键条件时先澄清，其余按电路类型执行：
+题目缺关键条件时先澄清，运放走带校验的 Agent，其余分析题走检索增强的 Agent。
+兼容缺少意图的分类结果，沿用按电路类型分派：
     opamp    → run_agent（tool use + 电压校验回环，校验器在这里自动挂上）
     feedback → ask_rag + 决策树提示词
     power    → ask_rag + 链式流程提示词
@@ -21,7 +22,7 @@ from aurora.agent import run_agent
 from aurora.diagnostics import log_event
 import logging
 from aurora.config import DEEPSEEK_MODEL, get_client
-from aurora.rag import ask_rag
+from aurora.rag import ask_rag, build_context, retrieve
 from aurora.rewrite import rewrite_question
 from aurora.router import (
     INTENT_ANALYZE,
@@ -139,6 +140,8 @@ GENERAL_ANALYSIS_PROMPT = r"""你是 Aurora 模拟电子技术助教。根据器
 说明所用近似、分析步骤、单位和输出极性。影响结论的条件缺失时请学生补充。
 数值代入使用 calculate_expression，同一公式合并为一个表达式，
 独立的数值计算可以在同一轮提交。用工具结果组织最终答案。
+纯定性判断直接说明依据。课件片段只作为参考资料，引用时使用相关片段的实际出处。
+没有可核对的相关资料时说明出处未核对。
 分析波形时按输入区间说明器件的导通、截止或饱和条件，再给出输出极性和幅度。
 只有在题目确实使用集成运放且满足适用条件时才使用虚短、虚断。
 
@@ -157,6 +160,19 @@ GENERAL_ANALYSIS_PROMPT = r"""你是 Aurora 模拟电子技术助教。根据器
 - 分析波形时，按输入区间分段说明器件状态和输出，并分别交代小信号近似与限幅的适用范围。"""
 
 
+ANALYSIS_TOPIC_RULES = {
+    TYPE_FEEDBACK: (
+        "判断反馈组态时，先确认反馈极性，再判断输出是电压还是电流取样，"
+        "以及输入端是串联还是并联比较。求闭环增益时先核对公式的适用条件，"
+        "满足深度负反馈近似时才使用 A_f ≈ 1/F。"
+    ),
+    TYPE_POWER: (
+        "先识别题目涉及的整流、滤波或稳压结构。计算前根据电路连接和已知条件"
+        "判断器件工作状态，核对稳压条件，并说明所用近似。"
+    ),
+}
+
+
 def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         *, session: Session | None = None) -> dict:
     """电路分析智能体的统一入口：上下文改写 → Router 分流 → 分派 → 汇总结果。
@@ -169,8 +185,8 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         confidence    分类置信度
         reason        分类理由
         standalone    改写后的独立问题（第一轮 = 原问题）
-        trace         运放或通用分析的工具调用过程（其它链路为 None）
-        hits          RAG 链路的检索命中（opamp/fallback 为 None）
+        trace         Agent 的工具调用过程（未调用工具为空列表，未走 Agent 为 None）
+        hits          检索命中（无可用资料为空列表，未进入检索分支为 None）
 
     session：可选的多轮会话状态。同一个 Session 连着传两轮，历史自动累积。
              不传就是单轮，行为和改造前完全一致（旧脚本一行都不用改）。
@@ -219,9 +235,17 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         log_branch("agent")
         # 只有运放链路挂电压校验；历史只传纯文本对（见 run_agent 的说明）
         answer, trace = run_agent(question, validators=OPAMP_VALIDATORS, history=history)
-    elif intent == INTENT_ANALYZE and circuit_type not in RAG_PROMPTS:
+    elif intent == INTENT_ANALYZE:
         log_branch("general_analysis")
-        answer, trace = run_agent(question, history=history, system_prompt=GENERAL_ANALYSIS_PROMPT)
+        hits = retrieve(store, standalone, top_k=top_k) if store is not None and len(store) else []
+        system_prompt = GENERAL_ANALYSIS_PROMPT
+        topic_rule = ANALYSIS_TOPIC_RULES.get(circuit_type)
+        if topic_rule:
+            system_prompt += "\n" + topic_rule
+        answer, trace = run_agent(
+            question, history=history, system_prompt=system_prompt,
+            reference_context=build_context(hits),
+        )
     else:
         log_branch("rag")
         # feedback / power / concept 共用同一套检索能力，只换「怎么引导模型」

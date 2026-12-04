@@ -49,7 +49,8 @@ def _log_failure(reason: str, round_number: int, trace: list[dict]) -> None:
 
 
 def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=0.3,
-              history=None, *, system_prompt: str = SYSTEM_PROMPT) -> tuple[str, list[dict]]:
+              history=None, *, system_prompt: str = SYSTEM_PROMPT,
+              reference_context: str = "") -> tuple[str, list[dict]]:
     """跑一次带工具调用的 agent 回环，返回 (最终回答, 过程记录)。
 
     validators: 可选，{工具名: 校验函数}。校验函数接收工具返回的字符串，
@@ -64,6 +65,8 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
                 模型会看着旧数字作答。
              工具调用是「这一轮的解题过程」，不是「对话的语义内容」。
 
+    reference_context: 可选，本轮参考资料文本，随本轮问题发送。
+
     过程记录（trace）是给演示和评测用的：把「模型点了什么菜、我们上了
     什么菜、有没有触发校验」都记下来，这正是「可评测解题流水线」要的东西。
     """
@@ -75,7 +78,10 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
     messages = [{"role": "system", "content": system_prompt}]
     if history:
         messages.extend(history)
-    messages.append({"role": "user", "content": question})
+    content = question
+    if reference_context:
+        content = f"【参考资料】\n{reference_context}\n\n【学生问题】\n{question}"
+    messages.append({"role": "user", "content": content})
     trace = []
 
     failure_trace = []

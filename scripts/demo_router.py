@@ -44,7 +44,7 @@ def main() -> None:
                 print(f"    - 调用 {step['tool']}({step['arguments']}) → {step['result']}")
                 if step["warning"]:
                     print(f"      [!] 校验警告: {step['warning']}")
-        elif result["hits"] is not None:
+        if result["hits"] is not None:
             print("  [检索到的片段]")
             for i, h in enumerate(result["hits"], 1):
                 print(f"    {i}. 相似度 {h.score:.3f} | 来源 {h.chunk.source}")
