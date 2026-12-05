@@ -175,7 +175,7 @@ ANALYSIS_TOPIC_RULES = {
 
 
 def run(question: str, store: VectorStore | None = None, top_k: int = 3,
-        *, session: Session | None = None) -> dict:
+        *, session: Session | None = None, image_context: str = "") -> dict:
     """电路分析智能体的统一入口：上下文改写 → Router 分流 → 分派 → 汇总结果。
 
     返回一个 dict，统一了不同链路各异的中间产物，方便 demo 和评测取用：
@@ -191,6 +191,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
 
     session：可选的多轮会话状态。同一个 Session 连着传两轮，历史自动累积。
              不传就是单轮，行为和改造前完全一致（旧脚本一行都不用改）。
+    image_context：当前追问所关联的已确认图片题面，供本轮模型请求使用。
 
     为什么 session 是 keyword-only（那个裸 `*`）：现有调用方都是
     `run(question, store)` 按位置传参，如果把 session 插在 store 之前，
@@ -202,8 +203,16 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
     # 一次改写、两处消费：Router 拿独立问题分类（不读整段历史，避免被上一轮
     # 的类型拽着走），检索拿独立问题做 query（"那""它"才能还原）。
     # 生成侧仍然用学生的原话 + history —— 改写有损，不能让它污染答案。
-    standalone = rewrite_question(question, history)
-    route_info = route(standalone)
+    answer_question = question
+    if image_context:
+        standalone = rewrite_question(question, history, image_context=image_context)
+        image_material = f"【关联图片题面】\n{image_context}"
+        answer_question = f"【学生本轮请求】\n{question}\n\n{image_material}"
+        route_question = f"{answer_question}\n\n【补全指代的请求】\n{standalone}"
+    else:
+        standalone = rewrite_question(question, history)
+        route_question = standalone
+    route_info = route(route_question)
     circuit_type = route_info["circuit_type"]
     intent = route_info.get("intent")
     clarification = route_info.get("clarification")
@@ -221,7 +230,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         answer = clarification
     elif intent in {INTENT_EXPLAIN, INTENT_STUDY}:
         log_branch("direct")
-        answer = _answer_direct(question, history, intent)
+        answer = _answer_direct(answer_question, history, intent)
     elif intent == INTENT_LOCATE:
         if store is None or not len(store):
             log_branch("locate_empty")
@@ -229,13 +238,13 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         else:
             log_branch("locate_rag")
             answer, hits = ask_rag(
-                question, store, top_k=top_k, history=history,
+                answer_question, store, top_k=top_k, history=history,
                 query=standalone, system_prompt=LOCATE_PROMPT,
             )
     elif circuit_type == TYPE_OPAMP:
         log_branch("agent")
         # 只有运放链路挂电压校验；历史只传纯文本对（见 run_agent 的说明）
-        answer, trace = run_agent(question, validators=OPAMP_VALIDATORS, history=history)
+        answer, trace = run_agent(answer_question, validators=OPAMP_VALIDATORS, history=history)
     elif intent == INTENT_ANALYZE:
         log_branch("general_analysis")
         hits = retrieve(store, standalone, top_k=top_k) if store is not None and len(store) else []
@@ -244,7 +253,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         if topic_rule:
             system_prompt += "\n" + topic_rule
         answer, trace = run_agent(
-            question, history=history, system_prompt=system_prompt,
+            answer_question, history=history, system_prompt=system_prompt,
             reference_context=build_context(hits),
         )
     else:
@@ -252,7 +261,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         # feedback / power / concept 共用同一套检索能力，只换「怎么引导模型」
         # （查表拿提示词，concept 不在表里 → None → 用 rag.py 的默认提示词）
         answer, hits = ask_rag(
-            question, store, top_k=top_k,
+            answer_question, store, top_k=top_k,
             history=history,
             query=standalone,
             system_prompt=RAG_PROMPTS.get(circuit_type),

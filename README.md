@@ -237,7 +237,7 @@ LLM 做多位数乘除会出错，而且错误是"看起来合理"的——这�
 
 - **测试只盖住了静态逻辑**：阶段 0/1 已落地（pytest 基础设施 + `tools`/`chunker`/`card_loader`/`vector_store`/`session`/`config`）；阶段 2 及之后尚未整阶段建立，Router、Rewrite、Judge、Agent 的畸形响应与失败路径以及 E2E、CI 仍是缺口，部分后续用例提前完成。现状与例外以 `docs/testing/TEST_STATUS.md` 为准。
 - **答案判分是两套标准**：`eval.py` 用关键词命中（会误判），`eval_report.py` 用 LLM-as-judge（同源偏差）。都不到「能对外报准数字」的程度。
-- **多轮接了但不受控**：`run(question, store, *, session=...)` 已把 history 透传给 `run_agent()` 和 `ask_rag()`，改写层只用最近两轮；但 Session 只在进程内、历史全量进 prompt，没有窗口截断 / 摘要 / token 预算，问深了延迟和费用线性上涨。
+- **长对话尚无摘要**：模型请求在输入预算内最多使用最近六轮完整问答。聊天 API 可为相关追问恢复最近一次成功绑定的图片题面。
 - **检索无相似度阈值**：永远返回 top-3，问完全无关的问题也会硬塞片段进来，是幻觉入口。
 - **Router 的置信度没用上**：`route()` 返回了 `confidence`，编排层没据此降级或反问澄清。
 - **校验器是演示级**：电源电压硬编码 `15V`，没有从题干抽取参数。

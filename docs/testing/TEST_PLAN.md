@@ -194,7 +194,7 @@ A 类列出的用例若在 `DEFECTS.md` 中查不到对应缺陷，不得计入�
 | Test ID | Module | Level | Objective | Input / Scenario | Expected Result | Dependencies | Mock Strategy | Priority |
 |---|---|---|---|---|---|---|---|---|
 | RWT-UNIT-001 | rewrite | Unit | 首轮零成本门控 | `history=None` / `[]` | 原样返回；`get_client` **未被调用**（用会抛异常的哨兵验证） | 无 | 不 patch，用哨兵 | P0 |
-| RWT-UNIT-002 | rewrite | Unit | 历史窗口与截断 | 5 轮共 10 条；某条 400 字；role 为 `system` | 只取最后 4 条；长文本截到 300 字 + `…`；非 `user` 显示"Aurora"；换行被压成空格 | 无 | 直接测 `_format_history` | P1 |
+| RWT-UNIT-002 | rewrite | Unit | 历史窗口与预算 | 超过 6 轮；消息超过 300 字；历史超预算 | 保留近期完整问答，超预算时整轮移除，当前问题和图片题面保留 | LLM | ScriptedClient | P1 |
 | RWT-UNIT-003 | rewrite | Unit | 异常与异常输出回退 | ①`get_client` 抛 `RuntimeError` ②`content=None` ③`content=""` ④`content` 501 字 ⑤正常 20 字带引号 | ①②③④ 返回原问题且不抛异常；⑤ 去掉首尾空白与中英文引号 | 无 | patch `aurora.rewrite.get_client` | P0 |
 | RWT-UNIT-004 | rewrite | Unit | "只有说话人标签"的历史 | `history=[{"role":"x","content":None}]` → `_format_history` 产出 `"Aurora："`（非空字符串、无正文） | 现状：字符串非空 → **仍会调用模型**。需先定义"有效历史文本"= 至少一条正文非空，否则直接返回原问题 | 无 | fake + 调用计数 | P2 |
 | RWT-INT-001 | rewrite→pipeline | Integration | 改写只污染查询侧 | 伪造 standalone 与原问题不同 | `route` 与 `ask_rag(query=)` 收到 standalone；`run_agent` 的 question、`ask_rag(question=)`、`add_turn` 收到原话 | pipeline | patch `route/run_agent/ask_rag`，捕获实参 | P0 |
@@ -371,6 +371,7 @@ A 类列出的用例若在 `DEFECTS.md` 中查不到对应缺陷，不得计入�
 | API-INT-008 | 确认识别描述及补充更正 | 原问题、描述和更正沿原文字接口进入 Pipeline；只有成功答复才标记已确认，识别消息与原图不进入模型历史 |
 | API-INT-015 | 图片追问绑定 | 单张待处理图片自动绑定；多张要求选图；选图后题面进入下一轮历史；关键疑点阻止自动绑定 |
 | API-INT-016 | Kimi 复核 | 仅关键疑点触发复核；同一原图独立识别；题面一致且关键疑点消失时免确认；不一致或请求失败保留主结果 |
+| API-INT-017 | 图片题面跨轮恢复 | 旧会话重启并超过改写历史窗口后，按题号追问仍向改写、Router 和答题传入图片题面及更正；追问历史保存原话 |
 | API-INT-009 | 工具回环达到上限 | HTTP 返回 502 和请求 ID，日志以同一 ID 记录分流、失败及工具轮次，历史无写回 |
 
 ## 7. 外部依赖与 Mock 策略

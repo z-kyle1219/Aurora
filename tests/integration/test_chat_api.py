@@ -552,8 +552,10 @@ def test_api_int_015__followup_binds_pending_image(tmp_path, monkeypatch, http_r
     path = f"/api/v1/sessions/{session_id}"
     seen = []
 
-    def answer(question, store, *, session):
+    def answer(question, store, *, session, image_context=""):
         seen.append((question, session.context().copy()))
+        if image_context:
+            assert "R1 接反相端" in image_context
         session.add_turn(question, "计算结果")
         return {"answer": "计算结果", "circuit_type": "opamp", "hits": []}
 
@@ -581,6 +583,52 @@ def test_api_int_015__followup_binds_pending_image(tmp_path, monkeypatch, http_r
     http_request(app, "POST", f"{path}/images", {"image": IMAGE})
     status, error = http_request(app, "POST", f"{path}/messages", text)
     assert status == 409 and "R2" in error["error"]["message"]
+
+
+def test_api_int_017__legacy_image_survives_rewrite_window(
+    tmp_path, monkeypatch, http_request, scripted_client_factory, response_factory, message_factory,
+):
+    database = tmp_path / "chat.sqlite3"
+    app = api.create_app(database, VectorStore())
+    session_id = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
+    path = f"/api/v1/sessions/{session_id}"
+    description = "题干：" + "题面文字" * 1000 + "\n7-15：求输出，R1 接反相端"
+    monkeypatch.setattr(vision, "extract_circuit", lambda *_: vision.Extraction(description, [], False))
+    image_id = http_request(app, "POST", f"{path}/images", {"image": IMAGE})[1]["image_id"]
+    correction = "R1 接同相端"
+    monkeypatch.setattr(pipeline, "route", lambda _: {"circuit_type": "concept", "intent": "analyze"})
+    monkeypatch.setattr(pipeline, "run_agent", lambda *args, **kwargs: ("计算结果", []))
+    fake = scripted_client_factory([response_factory(message_factory(content="解答图中第 7-15 题"))] * 7)
+    monkeypatch.setattr(rewrite, "get_client", lambda: fake)
+    assert http_request(app, "POST", f"{path}/messages", {"content": correction, "image_id": image_id})[0] == 200
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT attachment_id FROM messages WHERE kind = 'text' AND role = 'user'").fetchone() == (image_id,)
+        db.execute("UPDATE messages SET attachment_id = NULL WHERE kind = 'text'")
+    for index in range(6):
+        assert http_request(app, "POST", f"{path}/messages", {"content": f"普通问题 {index}"})[0] == 200
+    app = api.create_app(database, VectorStore())
+    seen = []
+
+    def route(question):
+        seen.append(question)
+        return {"circuit_type": "concept", "intent": "analyze"}
+
+    def answer(question, **kwargs):
+        seen.append(question)
+        return "第 7-15 题计算结果", []
+
+    monkeypatch.setattr(pipeline, "route", route)
+    monkeypatch.setattr(pipeline, "run_agent", answer)
+    question = "做 7.13 到 7.15 的内容"
+    assert http_request(app, "POST", f"{path}/messages", {"content": question})[0] == 200
+    rewrite_messages = fake.last_call["messages"]
+    assert len(rewrite_messages) == 14 and all(description not in msg["content"] for msg in rewrite_messages[:-1])
+    assert len(seen) == 2
+    for value in [rewrite_messages[-1]["content"], *seen]:
+        assert description in value and correction in value and question in value
+    saved = http_request(app, "GET", f"{path}/messages")[1]["messages"]
+    assert saved[-2] == {"role": "user", "content": question}
+    fake.assert_exhausted()
 
 
 def test_api_int_016__kimi_reviews_only_critical_doubts(

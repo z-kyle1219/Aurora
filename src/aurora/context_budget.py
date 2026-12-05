@@ -17,6 +17,7 @@ def _size(value: object) -> int:
 
 def fit_history(
     messages: list[dict], history: list[dict] | None = None, *, tools: list[dict] | None = None,
+    max_turns: int = MAX_HISTORY_TURNS,
 ) -> list[dict]:
     """在 system 后插入预算内最近的完整问答，保留本轮消息原样。"""
     remaining = MAX_INPUT_BYTES - _size(messages)
@@ -27,7 +28,7 @@ def fit_history(
 
     history = history or []
     start = len(history)
-    for _ in range(MAX_HISTORY_TURNS):
+    for _ in range(max_turns):
         if start < 2:
             break
         user, assistant = history[start - 2:start]

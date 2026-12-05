@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from threading import Lock
@@ -119,7 +120,7 @@ class ChatService:
                      image_id: str | None) -> dict:
         with self.session_operation(session_id):
             explicit_image = image_id is not None
-            title, history, image_turns, image_id, ambiguous = self.storage.load_for_reply(
+            title, history, image_turns, image_id, ambiguous, image_context = self.storage.load_for_reply(
                 session_id, owner_id, image_id,
             )
             if ambiguous:
@@ -143,7 +144,14 @@ class ChatService:
             first_turn = not session.context()
             self.require_ready()
             try:
-                result = pipeline.run(content, self.store, session=session)
+                if image_context and re.search(
+                    r"都做|都解|继续|接着|上[面一]|刚才|这(?:张图|道题|个题|几题)|那(?:张图|道题|几题)|图[中里上]"
+                    r"|第\s*[一二三四五六七八九十\d]+\s*[题小]|(?:做|解|分析|题号)\s*\d+\s*[.．\-－–]\s*\d+",
+                    content,
+                ):
+                    result = pipeline.run(content, self.store, session=session, image_context=image_context)
+                else:
+                    result = pipeline.run(content, self.store, session=session)
             except ContextBudgetExceeded:
                 raise
             except (APIError, RuntimeError) as exc:
@@ -158,7 +166,8 @@ class ChatService:
                 title = _generate_title(first_question["content"], first_answer["content"])
             user_turn, assistant_turn = session.context()[-2:]
             if image_id:
-                user_turn = {**user_turn, "display_content": display_content or "确认描述并提问"}
+                user_turn = {**user_turn, "image_id": image_id,
+                             "display_content": display_content or "确认描述并提问"}
             self.storage.commit_turn(
                 session_id, owner_id, [user_turn, assistant_turn], image_id=image_id, title=title,
             )

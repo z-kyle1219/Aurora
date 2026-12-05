@@ -29,6 +29,32 @@ def test_rwt_unit_001__first_turn_skips_rewrite_without_calling_model(monkeypatc
     assert client_calls == []
 
 
+def test_rwt_unit_002__keeps_whole_turns_within_budget(
+    monkeypatch, scripted_client_factory, response_factory, message_factory,
+):
+    from aurora import context_budget
+
+    history = [
+        message
+        for index in range(8)
+        for message in (
+            {"role": "user", "content": f"{index}题" + "条件" * 200},
+            {"role": "assistant", "content": f"{index}答"},
+        )
+    ]
+    fake = scripted_client_factory([response_factory(message_factory(content="解题"))] * 2)
+    monkeypatch.setattr(rewrite, "get_client", lambda: fake)
+    rewrite.rewrite_question("继续做", history, image_context="R1 接反相端")
+    messages = fake.last_call["messages"]
+    assert messages[1:-1] == history[-12:]
+    assert "R1 接反相端" in messages[-1]["content"]
+    small_budget = context_budget._size([messages[0], *history[-2:], messages[-1]])
+    monkeypatch.setattr(context_budget, "MAX_INPUT_BYTES", small_budget)
+    rewrite.rewrite_question("继续做", history, image_context="R1 接反相端")
+    assert fake.last_call["messages"] == [messages[0], *history[-2:], messages[-1]]
+    fake.assert_exhausted()
+
+
 def test_rwt_unit_003__client_exception_returns_original_question(
     monkeypatch, scripted_client_factory
 ):

@@ -288,7 +288,8 @@ class ChatStorage:
 
     def load_for_reply(
         self, session_id: str, owner_id: str, image_id: str | None,
-    ) -> tuple[str | None, list[dict], dict[str, tuple[str, int | None]], str | None, bool]:
+    ) -> tuple[str | None, list[dict], dict[str, tuple[str, int | None]], str | None, bool, str]:
+        """恢复文字历史、待确认图片和最近成功绑定的题面。"""
         with closing(sqlite3.connect(self.database)) as db:
             title = self._session_title(db, session_id, owner_id)
             history = [
@@ -300,6 +301,7 @@ class ChatStorage:
                 )
             ]
             image_turns = {}
+            image_context = ""
             ambiguous = False
             if image_id is None:
                 candidates = db.execute(
@@ -318,7 +320,22 @@ class ChatStorage:
                     "AND deleted_at IS NULL AND attachment_id = ? AND kind IN ('image', 'image_description')",
                     (session_id, image_id),
                 )}
-        return title, history, image_turns, image_id, ambiguous
+            elif not ambiguous:
+                # 旧版绑定只写合成题面，识别描述可用来核对对应关系。
+                active = db.execute(
+                    "SELECT t.content FROM messages AS t JOIN messages AS d "
+                    "ON d.session_id = t.session_id AND d.seq < t.seq "
+                    "AND d.kind = 'image_description' AND d.confirmed = 1 AND d.deleted_at IS NULL "
+                    "AND (d.attachment_id = t.attachment_id OR "
+                    "(t.attachment_id IS NULL AND instr(t.content, char(10) || "
+                    "'电路图识别描述：' || char(10) || d.content) > 0)) "
+                    "WHERE t.session_id = ? AND t.deleted_at IS NULL AND t.kind = 'text' "
+                    "AND t.role = 'user' AND t.display_content IS NOT NULL "
+                    "ORDER BY t.seq DESC LIMIT 1", (session_id,),
+                ).fetchone()
+                if active:
+                    image_context = active[0]
+        return title, history, image_turns, image_id, ambiguous, image_context
 
     def commit_turn(self, session_id: str, owner_id: str, turns: list[dict], *,
                     image_id: str | None, title: str | None) -> None:
