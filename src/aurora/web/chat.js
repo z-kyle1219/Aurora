@@ -525,9 +525,7 @@ function renderMessage(turn) {
   }
   article.append(body);
   if (turn.kind === "image_description" && !turn.confirmed) {
-    article.append(element("p", "description-instruction",
-      "请核对识别描述。需要更正时，在下方输入框补充，再确认提问。"));
-    const confirm = element("button", "confirm-description", "确认描述并提问");
+    const confirm = element("button", "confirm-description", "使用这张图");
     confirm.type = "button";
     confirm.addEventListener("click", () => {
       void submitText(question.value, { restore: true, imageId: turn.image_id });
@@ -1127,12 +1125,12 @@ async function submitText(content, { restore = false, imageId } = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content, image_id: imageId }),
     });
-    const { title, ...message } = reply;
+    const { title, image_id: usedImageId, ...message } = reply;
     const session = sessions.find(({ session_id }) => session_id === id);
     if (session && title) session.title = title;
-    if (imageId) {
-      const description = pending.history.find((turn) => turn.image_id === imageId && turn.kind === "image_description");
-      description.confirmed = true;
+    if (usedImageId) {
+      const description = pending.history.find((turn) => turn.image_id === usedImageId && turn.kind === "image_description");
+      if (description) description.confirmed = true;
     }
     pending.history.push({ role: "user", content: displayContent }, message);
     savedTurn = true;

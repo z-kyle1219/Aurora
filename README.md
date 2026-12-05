@@ -21,7 +21,7 @@ HTTP 层使用 FastAPI 和 Uvicorn。启动后可打开 [本机 Swagger 文档](
 
 从仓库根目录运行 `uv run python -m aurora.api`，然后打开 [本地聊天页](http://127.0.0.1:8000/)。会话保存在已忽略的 `data/local/chat.sqlite3`。真实提问依赖现有 DeepSeek 配置和 `data/index`，可通过 `GET /ready` 检查启动时的索引及配置状态。路由、请求示例和首版边界见 [API 设计稿](docs/api-design.md)。
 
-聊天页支持上传 PNG、JPEG 或 WebP 电路图（最大 5 MB）。选图或粘贴截图后，点击发送将原图和输入的题目一起放入聊天记录。识别期间可以切换或新建对话。助教在原会话发出识别描述，学生可在普通输入框补充更正，再点击「确认描述并提问」。原图和识别消息在刷新页面或重启服务后可恢复。图片识别需在 `.env` 配置 `VISION_API_KEY`、`VISION_MODEL` 和视觉服务的 `VISION_BASE_URL`，服务须兼容 OpenAI `image_url` 输入。
+聊天页支持上传 PNG、JPEG 或 WebP 电路图（最大 5 MB）。识别完成后可直接输入「继续做这个题」。最近一轮文字问答后有多张待处理图片时，点击目标图片下的「使用这张图」。有关键疑点时，可在输入框补充更正后点击该按钮。原图和识别消息在刷新页面或重启服务后可恢复。图片识别需在 `.env` 配置 `VISION_API_KEY`、`VISION_MODEL` 和视觉服务的 `VISION_BASE_URL`，服务须兼容 OpenAI `image_url` 输入。可选的 `KIMI_API_KEY` 用于复核关键疑点，接口和模型可通过 `KIMI_BASE_URL` 和 `KIMI_VISION_MODEL` 配置。
 
 首次打开聊天页，请用唯一昵称和至少 8 个字符的密码注册。注册后自动进入聊天，再次访问可用同一昵称和密码登录。历史按账号隔离，旧开发身份的历史不会自动迁移。
 

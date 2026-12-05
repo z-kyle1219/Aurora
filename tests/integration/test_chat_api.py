@@ -452,6 +452,7 @@ def test_api_int_007__image_description_survives_restart(
     }, ensure_ascii=False)))])
     monkeypatch.setenv("VISION_API_KEY", "dummy")
     monkeypatch.setenv("VISION_MODEL", "vision-test")
+    monkeypatch.delenv("KIMI_API_KEY", raising=False)
     monkeypatch.setattr(vision, "OpenAI", lambda **kwargs: fake)
     app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
     session_id = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
@@ -543,6 +544,80 @@ def test_api_int_008__confirmed_draft_uses_text_pipeline(tmp_path, monkeypatch, 
         {"role": "assistant", "content": "计算结果"},
     ]
     assert http_request(app, "POST", f"{path}/messages", body)[0] == 409
+
+
+def test_api_int_015__followup_binds_pending_image(tmp_path, monkeypatch, http_request):
+    app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
+    session_id = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
+    path = f"/api/v1/sessions/{session_id}"
+    seen = []
+
+    def answer(question, store, *, session):
+        seen.append((question, session.context().copy()))
+        session.add_turn(question, "计算结果")
+        return {"answer": "计算结果", "circuit_type": "opamp", "hits": []}
+
+    monkeypatch.setattr(pipeline, "run", answer)
+    monkeypatch.setattr(vision, "extract_circuit",
+                        lambda image, question: vision.Extraction("R1 接反相端", [], False))
+    text = {"content": "继续做这个题"}
+    first = http_request(app, "POST", f"{path}/images", {"image": IMAGE})[1]["image_id"]
+    status, reply = http_request(app, "POST", f"{path}/messages", text)
+    assert status == 200 and reply["image_id"] == first
+    assert "R1 接反相端" in seen[0][0] and seen[0][1] == []
+    second = http_request(app, "POST", f"{path}/images", {"image": IMAGE})[1]["image_id"]
+    http_request(app, "POST", f"{path}/images", {"image": IMAGE})
+    status, error = http_request(app, "POST", f"{path}/messages", text)
+    assert status == 409 and error["error"]["code"] == "image_selection_required"
+    assert len(seen) == 1
+    assert http_request(app, "POST", f"{path}/messages", {**text, "image_id": second})[0] == 200
+    assert http_request(app, "POST", f"{path}/messages", text)[0] == 200
+    assert seen[-1][0] == text["content"]
+    assert seen[-1][1][-2]["content"] == seen[-2][0]
+    monkeypatch.setattr(vision, "extract_circuit", lambda *_: vision.Extraction(
+        "R2 数值模糊", [{"内容": "R2", "原因": "模糊", "影响解题": True}], True,
+    ))
+    monkeypatch.delenv("KIMI_API_KEY", raising=False)
+    http_request(app, "POST", f"{path}/images", {"image": IMAGE})
+    status, error = http_request(app, "POST", f"{path}/messages", text)
+    assert status == 409 and "R2" in error["error"]["message"]
+
+
+def test_api_int_016__kimi_reviews_only_critical_doubts(
+    monkeypatch, scripted_client_factory, response_factory, message_factory,
+):
+    from contextlib import nullcontext
+
+    fields = {"题干": "求输出", "元件参数": "R1 为 10 kΩ", "连接关系": "R1 接反相端", "电源极性": "双电源"}
+    issue = {"内容": "R1", "原因": "标注模糊", "影响解题": True}
+
+    def response(fields, issues):
+        return response_factory(message_factory(content=json.dumps({**fields, "不确定项": issues})))
+
+    primary = scripted_client_factory([response(fields, [issue]), response(fields, [])])
+    reviewer = scripted_client_factory([
+        response(fields, []), response({**fields, "元件参数": "R1 为 100 kΩ"}, []),
+        response_factory(message_factory(content="无效输出")),
+    ])
+    monkeypatch.setenv("VISION_API_KEY", "primary-test")
+    monkeypatch.setenv("VISION_MODEL", "primary-test-model")
+    monkeypatch.setenv("KIMI_API_KEY", "kimi-test")
+    monkeypatch.setenv("KIMI_VISION_MODEL", "kimi-test-model")
+    monkeypatch.setattr(vision, "OpenAI",
+                        lambda **kwargs: nullcontext(reviewer) if kwargs["api_key"] == "kimi-test" else primary)
+    draft = vision.extract_circuit(IMAGE, "求输出")
+    clean = vision.extract_circuit(IMAGE, "求输出")
+    assert vision.review_circuit(IMAGE, "求输出", clean) is clean
+    assert not reviewer.calls
+    agreed = vision.review_circuit(IMAGE, "求输出", draft)
+    assert not agreed.requires_confirmation and agreed.uncertainties == []
+    assert vision.review_circuit(IMAGE, "求输出", draft) is draft
+    assert vision.review_circuit(IMAGE, "求输出", draft) is draft
+    assert len(reviewer.calls) == 3
+    assert all(call["model"] == "kimi-test-model" and call["messages"] == primary.calls[0]["messages"]
+               for call in reviewer.calls)
+    primary.assert_exhausted()
+    reviewer.assert_exhausted()
 
 
 def test_api_int_014__reverse_proxy_prefix_and_origin(tmp_path, http_request, monkeypatch):

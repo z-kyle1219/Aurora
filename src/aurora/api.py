@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictStr, model_validator
+from pydantic import BaseModel, Field, StrictStr, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from aurora import auth
@@ -30,6 +30,7 @@ _CHAT_ERROR_STATUS = {
     "service_not_ready": 503,
     "invalid_image": 422,
     "image_confirmation_unavailable": 409,
+    "image_selection_required": 409,
     "upstream_error": 502,
 }
 _LOG = logging.getLogger(__name__)
@@ -97,6 +98,7 @@ class AssistantReply(BaseModel):
     circuit_type: str
     retrieval_sources: list[RetrievalSource]
     title: str | None = None
+    image_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -302,6 +304,7 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
         return AssistantReply(
             content=result["answer"],
             title=result["title"],
+            image_id=result["image_id"],
             circuit_type=result["circuit_type"],
             retrieval_sources=[
                 RetrievalSource(source=hit.chunk.source, heading=hit.chunk.heading or None)

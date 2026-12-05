@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -63,12 +63,33 @@ def decode_image(data: str) -> tuple[str, bytes]:
 
 def extract_circuit(image_data: str, question: str = "") -> Extraction:
     """调用独立视觉模型；无有效结构时失败，不把猜测送入答题链。"""
-    mime, image = decode_image(image_data)
+    decode_image(image_data)
     key = os.getenv("VISION_API_KEY")
     model = os.getenv("VISION_MODEL")
     if not key or not model:
         raise RuntimeError("视觉模型尚未配置")
     client = OpenAI(api_key=key, base_url=os.getenv("VISION_BASE_URL") or None)
+    return _extract(client, model, image_data, question)
+
+
+def review_circuit(image_data: str, question: str, draft: Extraction) -> Extraction:
+    """仅在主模型报告关键疑点时独立识别原图。"""
+    key = os.getenv("KIMI_API_KEY")
+    if not draft.requires_confirmation or not key:
+        return draft
+    try:
+        with OpenAI(api_key=key, base_url=os.getenv("KIMI_BASE_URL") or "https://api.moonshot.cn/v1",
+                    timeout=30.0, max_retries=0) as client:
+            review = _extract(client, os.getenv("KIMI_VISION_MODEL") or "kimi-k2.5", image_data, question,
+                              extra_body={"thinking": {"type": "disabled"}})
+    except (OpenAIError, RuntimeError):
+        return draft
+    if not review.requires_confirmation and " ".join(review.text.split()) == " ".join(draft.text.split()):
+        return Extraction(draft.text, [item for item in draft.uncertainties if not item["影响解题"]], False)
+    return draft
+
+
+def _extract(client: OpenAI, model: str, image_data: str, question: str, **options) -> Extraction:
     response = client.chat.completions.create(
         model=model,
         temperature=0,
@@ -76,10 +97,13 @@ def extract_circuit(image_data: str, question: str = "") -> Extraction:
             {"role": "system", "content": PROMPT},
             {"role": "user", "content": [
                 {"type": "text", "text": question or "请提取这张电路题图片"},
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}"}},
+                {"type": "image_url", "image_url": {"url": image_data}},
             ]},
         ],
+        **options,
     )
+    if not response.choices:
+        raise RuntimeError("视觉模型没有返回有效结构")
     content = response.choices[0].message.content
     if not isinstance(content, str):
         raise RuntimeError("视觉模型没有返回有效结构")

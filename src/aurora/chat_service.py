@@ -101,6 +101,7 @@ class ChatService:
                 })
                 log_event(logging.WARNING, "image_failed", error_type=type(exc).__name__)
                 raise ChatError("upstream_error", "电路图识别失败，请重试") from exc
+            draft = vision.review_circuit(image, content, draft)
             issues = "\n".join(
                 f"- {'需确认' if item['影响解题'] else '留意'}：{item['内容']}（{item['原因']}）"
                 for item in draft.uncertainties
@@ -117,7 +118,12 @@ class ChatService:
     def send_message(self, session_id: str, owner_id: str, content: str,
                      image_id: str | None) -> dict:
         with self.session_operation(session_id):
-            title, history, image_turns = self.storage.load_for_reply(session_id, owner_id, image_id)
+            explicit_image = image_id is not None
+            title, history, image_turns, image_id, ambiguous = self.storage.load_for_reply(
+                session_id, owner_id, image_id,
+            )
+            if ambiguous:
+                raise ChatError("image_selection_required", "请在要继续做的图片下点击「使用这张图」")
             session = Session(history=history)
             original_content = content
             display_content = original_content.strip()
@@ -125,6 +131,11 @@ class ChatService:
                 description = image_turns.get("image_description")
                 if description is None or description[1] or "image" not in image_turns:
                     raise ChatError("image_confirmation_unavailable", "这条识别描述已确认或不可用")
+                critical = next((line.removeprefix("- 需确认：")
+                                 for line in description[0].splitlines()
+                                 if line.startswith("- 需确认：")), None)
+                if critical and not explicit_image:
+                    raise ChatError("image_confirmation_unavailable", f"请核对后使用这张图：{critical}")
                 prompt = image_turns["image"][0].strip() or "请分析这道电路题"
                 content = f"学生问题：{prompt}\n电路图识别描述：\n{description[0]}"
                 if display_content:
@@ -151,4 +162,4 @@ class ChatService:
             self.storage.commit_turn(
                 session_id, owner_id, [user_turn, assistant_turn], image_id=image_id, title=title,
             )
-            return {**result, "title": title}
+            return {**result, "title": title, "image_id": image_id}

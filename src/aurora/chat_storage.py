@@ -288,7 +288,7 @@ class ChatStorage:
 
     def load_for_reply(
         self, session_id: str, owner_id: str, image_id: str | None,
-    ) -> tuple[str | None, list[dict], dict[str, tuple[str, int | None]]]:
+    ) -> tuple[str | None, list[dict], dict[str, tuple[str, int | None]], str | None, bool]:
         with closing(sqlite3.connect(self.database)) as db:
             title = self._session_title(db, session_id, owner_id)
             history = [
@@ -300,13 +300,25 @@ class ChatStorage:
                 )
             ]
             image_turns = {}
+            ambiguous = False
+            if image_id is None:
+                candidates = db.execute(
+                    "SELECT attachment_id FROM messages WHERE session_id = ? "
+                    "AND deleted_at IS NULL AND kind = 'image_description' AND confirmed = 0 "
+                    "AND seq > COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = ? "
+                    "AND deleted_at IS NULL AND kind = 'text'), -1) LIMIT 2",
+                    (session_id, session_id),
+                ).fetchall()
+                ambiguous = len(candidates) > 1
+                if len(candidates) == 1:
+                    image_id = candidates[0][0]
             if image_id:
                 image_turns = {kind: (text, confirmed) for kind, text, confirmed in db.execute(
                     "SELECT kind, content, confirmed FROM messages WHERE session_id = ? "
                     "AND deleted_at IS NULL AND attachment_id = ? AND kind IN ('image', 'image_description')",
                     (session_id, image_id),
                 )}
-        return title, history, image_turns
+        return title, history, image_turns, image_id, ambiguous
 
     def commit_turn(self, session_id: str, owner_id: str, turns: list[dict], *,
                     image_id: str | None, title: str | None) -> None:
