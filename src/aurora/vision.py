@@ -3,11 +3,14 @@
 import base64
 import binascii
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
 
 from openai import OpenAI, OpenAIError
+
+from aurora.diagnostics import log_event
 
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -76,15 +79,26 @@ def review_circuit(image_data: str, question: str, draft: Extraction) -> Extract
     """仅在主模型报告关键疑点时独立识别原图。"""
     key = os.getenv("KIMI_API_KEY")
     if not draft.requires_confirmation or not key:
+        log_event(logging.INFO, "kimi_review_skipped",
+                  reason="no_critical_issues" if not draft.requires_confirmation else "missing_api_key")
         return draft
+    model = os.getenv("KIMI_VISION_MODEL") or "kimi-k2.5"
     try:
         with OpenAI(api_key=key, base_url=os.getenv("KIMI_BASE_URL") or "https://api.moonshot.cn/v1",
                     timeout=30.0, max_retries=0) as client:
-            review = _extract(client, os.getenv("KIMI_VISION_MODEL") or "kimi-k2.5", image_data, question,
+            log_event(logging.INFO, "kimi_review_started", model=model)
+            review = _extract(client, model, image_data, question,
                               extra_body={"thinking": {"type": "disabled"}})
-    except (OpenAIError, RuntimeError):
+    except (OpenAIError, RuntimeError) as exc:
+        log_event(logging.WARNING, "kimi_review_failed", model=model,
+                  error_type=type(exc).__name__, http_status=getattr(exc, "status_code", None),
+                  upstream_request_id=getattr(exc, "request_id", None),
+                  reason="invalid_response" if isinstance(exc, RuntimeError) else "api_error")
         return draft
-    if not review.requires_confirmation and " ".join(review.text.split()) == " ".join(draft.text.split()):
+    text_matches = " ".join(review.text.split()) == " ".join(draft.text.split())
+    log_event(logging.INFO, "kimi_review_completed", model=model, text_matches=text_matches,
+              requires_confirmation=review.requires_confirmation)
+    if not review.requires_confirmation and text_matches:
         return Extraction(draft.text, [item for item in draft.uncertainties if not item["影响解题"]], False)
     return draft
 

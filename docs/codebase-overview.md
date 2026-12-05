@@ -390,6 +390,8 @@ class Session:
 
 聊天 API 通过 Uvicorn 输出结构化事件。每个 HTTP 请求生成独立 ID，通过 `X-Request-ID` 返回，并与本次请求中的分支及失败日志关联。Agent 的失败摘要记录原因和轮次，调试级别额外输出失败前的工具 trace。图片识别和文字答题拥有各自的请求 ID。
 
+Kimi 复核通过 `kimi_review_skipped`、`kimi_review_started`、`kimi_review_failed` 和 `kimi_review_completed` 记录跳过原因、上游错误类型与 HTTP 状态，以及题面匹配和剩余关键疑点。请求日志不记录密钥、原图或题面。
+
 ## 12. 测试与评测现状
 
 仓库已建立 pytest 阶段 0 基础设施、阶段 1 纯逻辑用例、阶段 2 协议失败路径用例、阶段 3 编排/多轮集成用例与阶段 4 离线 E2E：默认离线 marker 过滤、OpenAI 客户端/Socket/BGE 三层防线、严格脚本 Fake、微型合成数据，以及单元、集成、五分支 Pipeline 和三轮 Session 闭环测试。pytest 作为开发依赖安装，版本由 `uv.lock` 锁定；AI Evaluation 只建立了裁判元评估（`EVL-META-001`）的实现，尚未在线执行，其余评估作业未建立；CI 仍未建立。当前判定、例外及证据入口以 `docs/testing/TEST_STATUS.md` 为准。

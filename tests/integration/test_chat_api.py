@@ -584,9 +584,13 @@ def test_api_int_015__followup_binds_pending_image(tmp_path, monkeypatch, http_r
 
 
 def test_api_int_016__kimi_reviews_only_critical_doubts(
-    monkeypatch, scripted_client_factory, response_factory, message_factory,
+    monkeypatch, scripted_client_factory, response_factory, message_factory, caplog,
 ):
     from contextlib import nullcontext
+    import logging
+    from types import SimpleNamespace
+    from openai import AuthenticationError
+    from tests.conftest import ScriptStep
 
     fields = {"题干": "求输出", "元件参数": "R1 为 10 kΩ", "连接关系": "R1 接反相端", "电源极性": "双电源"}
     issue = {"内容": "R1", "原因": "标注模糊", "影响解题": True}
@@ -598,6 +602,10 @@ def test_api_int_016__kimi_reviews_only_critical_doubts(
     reviewer = scripted_client_factory([
         response(fields, []), response({**fields, "元件参数": "R1 为 100 kΩ"}, []),
         response_factory(message_factory(content="无效输出")),
+        ScriptStep(exception=AuthenticationError(
+            "test error", response=SimpleNamespace(status_code=401, request=object(), headers={}),
+            body=None,
+        )),
     ])
     monkeypatch.setenv("VISION_API_KEY", "primary-test")
     monkeypatch.setenv("VISION_MODEL", "primary-test-model")
@@ -607,13 +615,26 @@ def test_api_int_016__kimi_reviews_only_critical_doubts(
                         lambda **kwargs: nullcontext(reviewer) if kwargs["api_key"] == "kimi-test" else primary)
     draft = vision.extract_circuit(IMAGE, "求输出")
     clean = vision.extract_circuit(IMAGE, "求输出")
+    caplog.set_level(logging.INFO, logger="uvicorn.error.aurora")
     assert vision.review_circuit(IMAGE, "求输出", clean) is clean
     assert not reviewer.calls
     agreed = vision.review_circuit(IMAGE, "求输出", draft)
     assert not agreed.requires_confirmation and agreed.uncertainties == []
     assert vision.review_circuit(IMAGE, "求输出", draft) is draft
     assert vision.review_circuit(IMAGE, "求输出", draft) is draft
-    assert len(reviewer.calls) == 3
+    assert vision.review_circuit(IMAGE, "求输出", draft) is draft
+    monkeypatch.delenv("KIMI_API_KEY")
+    assert vision.review_circuit(IMAGE, "求输出", draft) is draft
+    events = [json.loads(record.message) for record in caplog.records]
+    assert [event["reason"] for event in events if event["event"] == "kimi_review_skipped"] == [
+        "no_critical_issues", "missing_api_key",
+    ]
+    assert [event["text_matches"] for event in events if event["event"] == "kimi_review_completed"] == [
+        True, False,
+    ]
+    assert [(event["reason"], event["http_status"]) for event in events
+            if event["event"] == "kimi_review_failed"] == [("invalid_response", None), ("api_error", 401)]
+    assert len(reviewer.calls) == 4
     assert all(call["model"] == "kimi-test-model" and call["messages"] == primary.calls[0]["messages"]
                for call in reviewer.calls)
     primary.assert_exhausted()
