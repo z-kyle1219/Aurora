@@ -16,6 +16,9 @@
     3. 片段不足时诚实说「没检索到」，而不是硬编一个答案。
 """
 
+from collections.abc import Callable
+
+from aurora.answer_stream import collect_answer
 from aurora.config import DEEPSEEK_MODEL, get_client
 from aurora.context_budget import MAX_OUTPUT_TOKENS, fit_history
 from aurora.embedder import encode_query
@@ -54,7 +57,8 @@ def build_context(hits: list[SearchResult]) -> str:
 def ask_rag(question: str, store: VectorStore, top_k: int = 3,
             history: list[dict] | None = None,
             system_prompt: str | None = None,
-            query: str | None = None) -> tuple[str, list[SearchResult]]:
+            query: str | None = None, *,
+            on_delta: Callable[[str], None] | None = None) -> tuple[str, list[SearchResult]]:
     """完整的 RAG 问答：检索 -> 拼上下文 -> 生成。返回 (回答, 命中的片段)。
 
     之所以把「命中的片段」也返回，是为了让调用方（demo / 界面）能把「检索到
@@ -89,6 +93,9 @@ def ask_rag(question: str, store: VectorStore, top_k: int = 3,
         messages=fit_history(messages, history),
         max_tokens=MAX_OUTPUT_TOKENS,
         temperature=0.3,  # 基于资料回答，降低随机性，更忠实于片段（抑制幻觉）
+        **({"stream": True} if on_delta is not None else {}),
     )
+    if on_delta is not None:
+        return collect_answer(resp, on_delta), hits
     answer = resp.choices[0].message.content
     return answer, hits

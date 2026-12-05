@@ -23,6 +23,8 @@ Restart=on-failure
 
 在现有 HTTPS 虚拟主机中加入以下配置。保留 `proxy_pass` 尾部的斜杠以剥离前缀，并由 nginx 设置转发协议。
 
+流式答题响应以 `X-Accel-Buffering: no` 关闭 nginx 缓冲。部署后通过实际 HTTPS 地址验证正文增量能在回答结束前到达。
+
 ```nginx
 location = /aurora {
     return 308 /aurora/;

@@ -20,6 +20,76 @@ from aurora.vector_store import VectorStore
 IMAGE = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nexample").decode("ascii")
 
 
+@pytest.mark.parametrize(("intent", "finish_reason"), [
+    ("explain", "stop"), ("locate", "stop"), ("explain", "length"), ("explain", None),
+])
+def test_api_int_018__streams_before_completion_and_commits_only_complete_answers(
+    intent, finish_reason, tmp_path, http_request, monkeypatch, tiny_vector_data, scripted_client_factory,
+):
+    from types import SimpleNamespace
+
+    database = tmp_path / "chat.sqlite3"
+    vectors, chunks = tiny_vector_data
+    app = api.create_app(database, VectorStore(chunks, vectors))
+    session = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
+    path = f"/api/v1/sessions/{session}/messages"
+    first_sent = Event()
+    monkeypatch.setattr(pipeline, "route", lambda _: {"circuit_type": "concept", "intent": intent})
+    monkeypatch.setattr(rag, "encode_query", lambda _: np.asarray([1.0, 0.0], dtype="float32"))
+
+    class ModelStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def __iter__(self):
+            yield SimpleNamespace(choices=[SimpleNamespace(
+                delta=SimpleNamespace(content="第一段"), finish_reason=None,
+            )])
+            assert first_sent.wait(2), "上游结束前，HTTP 层应已发出正文"
+            with sqlite3.connect(database) as db:
+                assert db.execute("SELECT count(*) FROM messages").fetchone() == (0,)
+            if finish_reason is not None:
+                yield SimpleNamespace(choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content="第二段"), finish_reason=finish_reason,
+                )])
+
+    fake = scripted_client_factory([ModelStream()])
+    monkeypatch.setattr(pipeline, "get_client", lambda: fake)
+    monkeypatch.setattr(rag, "get_client", lambda: fake)
+
+    async def observe_stream(scope, receive, send):
+        async def observe(message):
+            await send(message)
+            if message["type"] == "http.response.body" and b'"type": "delta"' in message.get("body", b""):
+                first_sent.set()
+
+        await app(scope, receive, observe)
+
+    response = http_request(observe_stream, "POST", path + "/stream", {"content": "请作答"}, raw=True)
+    assert response.status_code == 200
+    assert response.headers["x-accel-buffering"] == "no"
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert fake.last_call["stream"] is True
+    fake.assert_exhausted()
+    packets = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line]
+    assert packets[0] == {"type": "delta", "text": "第一段"}
+    saved = http_request(app, "GET", path)[1]["messages"]
+    if finish_reason == "stop":
+        assert packets[1] == {"type": "delta", "text": "第二段"}
+        assert packets[2]["type"] == "done"
+        assert packets[2]["reply"]["content"] == "第一段第二段"
+        assert bool(packets[2]["reply"]["retrieval_sources"]) == (intent == "locate")
+        assert saved == [{"role": "user", "content": "请作答"},
+                         {"role": "assistant", "content": "第一段第二段"}]
+    else:
+        assert packets[-1]["type"] == "error"
+        assert packets[-1]["error"]["code"] == "upstream_error"
+        assert saved == []
+
+
 def test_api_int_011__account_login_and_session_isolation(tmp_path, http_request):
     app = api.create_app(tmp_path / "chat.sqlite3", VectorStore(), owner_id=None)
     sessions = "/api/v1/sessions"

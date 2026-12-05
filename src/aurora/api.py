@@ -1,6 +1,7 @@
 """同步聊天 HTTP API（默认仅本机，可通过环境变量放行指定域名）。"""
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -10,9 +11,10 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import uvicorn
+import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictStr, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -230,6 +232,11 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     async def chat_error(
         request: Request, exc: ChatError | ContextBudgetExceeded | AccountUnavailable | SessionNotFound | ImageNotFound,
     ) -> JSONResponse:
+        return chat_error_response(exc)
+
+    def chat_error_response(
+        exc: ChatError | ContextBudgetExceeded | AccountUnavailable | SessionNotFound | ImageNotFound,
+    ) -> JSONResponse:
         if isinstance(exc, ChatError):
             return _error(_CHAT_ERROR_STATUS[exc.code], exc.code, str(exc))
         if isinstance(exc, ContextBudgetExceeded):
@@ -300,7 +307,9 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
 
     @app.post(messages)
     def send_message(session_id: str, body: MessageInput, owner_id: str = Depends(resolve_owner)) -> AssistantReply:
-        result = chat.send_message(session_id, owner_id, body.content, body.image_id)
+        return assistant_reply(chat.send_message(session_id, owner_id, body.content, body.image_id))
+
+    def assistant_reply(result: dict) -> AssistantReply:
         return AssistantReply(
             content=result["answer"],
             title=result["title"],
@@ -311,6 +320,47 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
                 for hit in result["hits"] or ()
             ],
         )
+
+    @app.post(messages + "/stream")
+    async def stream_message(session_id: str, body: MessageInput,
+                             owner_id: str = Depends(resolve_owner)) -> StreamingResponse:
+        async def events():
+            sender, receiver = anyio.create_memory_object_stream[str](8)
+
+            def send(event: str, data: dict) -> None:
+                packet = json.dumps({"type": event, **data}, ensure_ascii=False)
+                anyio.from_thread.run(sender.send, f"data: {packet}\n\n")
+
+            def produce() -> None:
+                try:
+                    result = chat.send_message(
+                        session_id, owner_id, body.content, body.image_id,
+                        on_delta=lambda text: send("delta", {"text": text}),
+                        before_commit=anyio.from_thread.check_cancelled,
+                    )
+                    send("done", {"reply": assistant_reply(result).model_dump()})
+                except (ChatError, ContextBudgetExceeded, AccountUnavailable, SessionNotFound) as exc:
+                    response = chat_error_response(exc)
+                    send("error", json.loads(response.body))
+                except Exception:
+                    _LOG.exception("Streaming reply failed")
+                    send("error", {"error": {"code": "internal_error", "message": "助教暂时无法回答，请重试"}})
+
+            async def run_producer() -> None:
+                async with sender:
+                    await anyio.to_thread.run_sync(produce, abandon_on_cancel=True)
+
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(run_producer)
+                try:
+                    async with receiver:
+                        async for packet in receiver:
+                            yield packet
+                finally:
+                    tasks.cancel_scope.cancel()
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no"})
 
     return app
 

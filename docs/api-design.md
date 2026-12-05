@@ -55,6 +55,8 @@
 
 普通历史消息包含 `role` 和 `content`。图片消息另含 `kind: "image"`、`image_id` 和同源图片读取路径 `image`。识别描述使用 `kind: "image_description"`，带有相同的 `image_id` 和 `confirmed` 状态。失败消息使用 `kind: "image_error"`。确认产生的用户消息以 `display_content` 记录界面上显示的更正或确认文案。本轮回答的分类和检索来源只在发送响应中提供。
 
+聊天页通过 `POST /api/v1/sessions/{session_id}/messages/stream` 接收 SSE。请求体沿用消息接口。每条 `data` 是 JSON，`delta` 携带正文增量，`done` 携带已提交的完整回复，`error` 携带错误。浏览器收到 `done` 后更新本地历史。
+
 ## 3. 状态与写入
 
 - SQLite 的 `sessions` 保存会话元数据并按 `owner_id` 建索引，`messages` 按会话内序号保存消息，`attachments` 保存图片字节、媒体类型和大小。文字提问只查消息数据。删除会话会一并删除消息和附件。

@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Lock
 from uuid import uuid4
@@ -117,7 +117,8 @@ class ChatService:
             return image_id, draft
 
     def send_message(self, session_id: str, owner_id: str, content: str,
-                     image_id: str | None) -> dict:
+                     image_id: str | None, *, on_delta: Callable[[str], None] | None = None,
+                     before_commit: Callable[[], None] | None = None) -> dict:
         with self.session_operation(session_id):
             explicit_image = image_id is not None
             title, history, image_turns, image_id, ambiguous, image_context = self.storage.load_for_reply(
@@ -143,15 +144,17 @@ class ChatService:
                     content += f"\n学生补充或更正（以此为准）：\n{original_content}"
             first_turn = not session.context()
             self.require_ready()
+            stream_options = {"on_delta": on_delta} if on_delta is not None else {}
             try:
                 if image_context and re.search(
                     r"都做|都解|继续|接着|上[面一]|刚才|这(?:张图|道题|个题|几题)|那(?:张图|道题|几题)|图[中里上]"
                     r"|第\s*[一二三四五六七八九十\d]+\s*[题小]|(?:做|解|分析|题号)\s*\d+\s*[.．\-－–]\s*\d+",
                     content,
                 ):
-                    result = pipeline.run(content, self.store, session=session, image_context=image_context)
+                    result = pipeline.run(content, self.store, session=session, image_context=image_context,
+                                          **stream_options)
                 else:
-                    result = pipeline.run(content, self.store, session=session)
+                    result = pipeline.run(content, self.store, session=session, **stream_options)
             except ContextBudgetExceeded:
                 raise
             except (APIError, RuntimeError) as exc:
@@ -168,6 +171,8 @@ class ChatService:
             if image_id:
                 user_turn = {**user_turn, "image_id": image_id,
                              "display_content": display_content or "确认描述并提问"}
+            if before_commit is not None:
+                before_commit()
             self.storage.commit_turn(
                 session_id, owner_id, [user_turn, assistant_turn], image_id=image_id, title=title,
             )

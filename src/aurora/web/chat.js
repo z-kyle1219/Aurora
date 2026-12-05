@@ -280,6 +280,48 @@ function messagePath(id) {
   return `${api}/${encodeURIComponent(id)}/messages`;
 }
 
+async function streamReply(id, content, imageId, onDelta) {
+  const response = await fetch(`${messagePath(id)}/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content, image_id: imageId }),
+  });
+  if (response.status === 401) window.location.replace("login");
+  if (!response.ok) {
+    const body = await response.json();
+    const error = new Error(body.error?.message || "请求失败");
+    error.code = body.error?.code;
+    throw error;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("回复流提前结束");
+      buffer += value;
+      let end;
+      while ((end = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (!frame.startsWith("data: ")) continue;
+        const event = JSON.parse(frame.slice(6));
+        if (event.type === "delta") onDelta(event.text);
+        if (event.type === "done") return event.reply;
+        if (event.type === "error") {
+          const error = new Error(event.error.message);
+          error.code = event.error.code;
+          if (error.code === "authentication_required") window.location.replace("login");
+          throw error;
+        }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 let selectedImage = null;
 let previewUrl = null;
 
@@ -933,10 +975,26 @@ function startSendBolt(canvas) {
   return { setArmed };
 }
 
-function createReplyIndicator(label = "等待回复") {
+const replyTips = [
+  "虚短虚断 · 理想运放在负反馈线性区时，两输入端电压近似相等，输入电流近似为零。",
+  "反相比例 · 理想运放在线性区时，闭环电压增益是 −R₂/R₁。",
+  "同相比例 · 理想运放在线性区时，闭环电压增益是 1 + R₂/R₁。",
+  "积分电路 · 相同输入下，RC 越大，反相积分器的输出电压变化越慢。",
+  "反相加法 · 各路输入的权重由输入电阻决定，输入电阻越小，权重越大。",
+  "微分电路 · 反相微分器的输出与输入变化率成正比，高频噪声也容易被放大。",
+  "反馈组态 · 看输出端采样的是电压还是电流，再看输入端是串联还是并联。",
+  "深度负反馈 · 环路增益足够大时，闭环增益主要由反馈网络决定。",
+  "静态工作点 · 分析晶体管小信号放大前，先确定直流偏置和工作区。",
+  "共射放大 · 在中频小信号条件下，集电极输出电压与输入电压反相。",
+  "射极跟随器 · 输出取自射极，电压增益接近 1，常用于缓冲。",
+  "全波整流 · 50 Hz 交流经全波整流后，主要纹波频率为 100 Hz。",
+];
+let nextReplyTip = 0;
+
+function createReplyIndicator(label = "正在准备回答") {
+  const waiting = element("div", "reply-waiting");
   const box = element("div", "reply-indicator");
-  box.setAttribute("role", "img");
-  box.setAttribute("aria-label", label);
+  box.setAttribute("aria-hidden", "true");
   let stop = null;
   try {
     const canvas = element("canvas");
@@ -947,7 +1005,17 @@ function createReplyIndicator(label = "等待回复") {
   }
   if (stop) box.classList.add("live");
   else box.replaceChildren();
-  return { node: box, stop };
+  const status = element("span", "reply-stage", label);
+  status.setAttribute("role", "status");
+  const tip = element("span", "reply-tip");
+  const rotate = () => {
+    tip.textContent = replyTips[nextReplyTip];
+    nextReplyTip = (nextReplyTip + 1) % replyTips.length;
+  };
+  rotate();
+  const timer = window.setInterval(rotate, 8000);
+  waiting.append(box, status, tip);
+  return { node: waiting, stop: () => { stop?.(); window.clearInterval(timer); } };
 }
 
 function updateChatTitle() {
@@ -966,12 +1034,22 @@ function renderTurns() {
   }
   messages.replaceChildren(...turns.map(renderMessage));
   if (pending) {
-    const indicator = createReplyIndicator(pending.image ? "正在识别电路图" : "等待回复");
-    stopReplyPulse = indicator.stop;
     const turn = pending.image
       ? { role: "user", content: pending.content, image: pending.image }
       : { role: "user", content: pending.displayContent ?? pending.content };
-    messages.append(renderMessage(turn), indicator.node);
+    messages.append(renderMessage(turn));
+    if (pending.partial) {
+      const draft = renderMessage({ role: "assistant", content: "" });
+      const body = draft.querySelector(".message-body");
+      body.classList.add("streaming-draft");
+      body.textContent = pending.partial;
+      pending.draft = body;
+      messages.append(draft);
+    } else {
+      const indicator = createReplyIndicator(pending.image ? "正在识别电路图" : "正在准备回答");
+      stopReplyPulse = indicator.stop;
+      messages.append(indicator.node);
+    }
   }
   updateChatTitle();
   transcript.scrollTop = transcript.scrollHeight;
@@ -1120,10 +1198,14 @@ async function submitText(content, { restore = false, imageId } = {}) {
   let reload = false;
   let savedTurn = false;
   try {
-    const reply = await request(messagePath(id), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, image_id: imageId }),
+    const reply = await streamReply(id, content, imageId, (text) => {
+      pending.partial = (pending.partial ?? "") + text;
+      if (active !== id) return;
+      if (!pending.draft?.isConnected) renderTurns();
+      else {
+        pending.draft.append(document.createTextNode(text));
+        transcript.scrollTop = transcript.scrollHeight;
+      }
     });
     const { title, image_id: usedImageId, ...message } = reply;
     const session = sessions.find(({ session_id }) => session_id === id);

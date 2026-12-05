@@ -18,7 +18,10 @@
     fallback → 模板直接给「暂不支持 + 学习路径」（不检索、不装懂）
 """
 
+from collections.abc import Callable
+
 from aurora.agent import run_agent
+from aurora.answer_stream import collect_answer
 from aurora.diagnostics import log_event
 import logging
 from aurora.config import DEEPSEEK_MODEL, get_client
@@ -106,7 +109,8 @@ LOCATE_PROMPT = """你是 Aurora 模电助教。只用提供的片段定位用�
 相似片段不能证明找到了指定资料，证据不足时说明未找到可核对的出处。"""
 
 
-def _answer_direct(question: str, history: list[dict], intent: str) -> str | None:
+def _answer_direct(question: str, history: list[dict], intent: str,
+                   on_delta: Callable[[str], None] | None = None) -> str | None:
     messages = [
         {"role": "system", "content": "你是 Aurora 模电助教。用中文回答。"
          + DIRECT_PROMPTS[intent]},
@@ -115,7 +119,10 @@ def _answer_direct(question: str, history: list[dict], intent: str) -> str | Non
     response = get_client().chat.completions.create(
         model=DEEPSEEK_MODEL, messages=fit_history(messages, history),
         temperature=0.3, max_tokens=MAX_OUTPUT_TOKENS,
+        **({"stream": True} if on_delta is not None else {}),
     )
+    if on_delta is not None:
+        return collect_answer(response, on_delta)
     return response.choices[0].message.content
 
 
@@ -175,7 +182,8 @@ ANALYSIS_TOPIC_RULES = {
 
 
 def run(question: str, store: VectorStore | None = None, top_k: int = 3,
-        *, session: Session | None = None, image_context: str = "") -> dict:
+        *, session: Session | None = None, image_context: str = "",
+        on_delta: Callable[[str], None] | None = None) -> dict:
     """电路分析智能体的统一入口：上下文改写 → Router 分流 → 分派 → 汇总结果。
 
     返回一个 dict，统一了不同链路各异的中间产物，方便 demo 和评测取用：
@@ -217,6 +225,15 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
     intent = route_info.get("intent")
     clarification = route_info.get("clarification")
     trace = hits = None
+    streamed = False
+
+    def emit(delta: str) -> None:
+        nonlocal streamed
+        streamed = True
+        on_delta(delta)
+
+    stream_options = {"on_delta": emit} if on_delta is not None else {}
+    agent_options = {"require_complete": True} if on_delta is not None else {}
 
     def log_branch(branch: str) -> None:
         log_event(logging.INFO, "pipeline_branch", circuit_type=circuit_type,
@@ -230,7 +247,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         answer = clarification
     elif intent in {INTENT_EXPLAIN, INTENT_STUDY}:
         log_branch("direct")
-        answer = _answer_direct(answer_question, history, intent)
+        answer = _answer_direct(answer_question, history, intent, **stream_options)
     elif intent == INTENT_LOCATE:
         if store is None or not len(store):
             log_branch("locate_empty")
@@ -240,11 +257,12 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
             answer, hits = ask_rag(
                 answer_question, store, top_k=top_k, history=history,
                 query=standalone, system_prompt=LOCATE_PROMPT,
+                **stream_options,
             )
     elif circuit_type == TYPE_OPAMP:
         log_branch("agent")
         # 只有运放链路挂电压校验；历史只传纯文本对（见 run_agent 的说明）
-        answer, trace = run_agent(answer_question, validators=OPAMP_VALIDATORS, history=history)
+        answer, trace = run_agent(answer_question, validators=OPAMP_VALIDATORS, history=history, **agent_options)
     elif intent == INTENT_ANALYZE:
         log_branch("general_analysis")
         hits = retrieve(store, standalone, top_k=top_k) if store is not None and len(store) else []
@@ -255,6 +273,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
         answer, trace = run_agent(
             answer_question, history=history, system_prompt=system_prompt,
             reference_context=build_context(hits),
+            **agent_options,
         )
     else:
         log_branch("rag")
@@ -265,10 +284,13 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
             history=history,
             query=standalone,
             system_prompt=RAG_PROMPTS.get(circuit_type),
+            **stream_options,
         )
     # 所有成功分支统一写回。
     if not isinstance(answer, str) or not answer.strip():
         raise RuntimeError("模型没有返回有效内容")
+    if on_delta is not None and not streamed:
+        on_delta(answer)
     # 注意写回的是学生的**原话**，不是 standalone —— 改写是内部中间产物，
     # 对话记录里只该有人真正说过的话。
     session.add_turn(question, answer)
