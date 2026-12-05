@@ -82,12 +82,12 @@ def review_circuit(image_data: str, question: str, draft: Extraction) -> Extract
         log_event(logging.INFO, "kimi_review_skipped",
                   reason="no_critical_issues" if not draft.requires_confirmation else "missing_api_key")
         return draft
-    model = os.getenv("KIMI_VISION_MODEL") or "kimi-k2.5"
+    model = os.getenv("KIMI_VISION_MODEL") or "kimi-k3"
     try:
         with OpenAI(api_key=key, base_url=os.getenv("KIMI_BASE_URL") or "https://api.moonshot.cn/v1",
                     timeout=30.0, max_retries=0) as client:
             log_event(logging.INFO, "kimi_review_started", model=model)
-            review = _extract(client, model, image_data, question,
+            review = _extract(client, model, image_data, question, temperature=0.6,
                               extra_body={"thinking": {"type": "disabled"}})
     except (OpenAIError, RuntimeError) as exc:
         log_event(logging.WARNING, "kimi_review_failed", model=model,
@@ -103,10 +103,11 @@ def review_circuit(image_data: str, question: str, draft: Extraction) -> Extract
     return draft
 
 
-def _extract(client: OpenAI, model: str, image_data: str, question: str, **options) -> Extraction:
+def _extract(client: OpenAI, model: str, image_data: str, question: str, *,
+             temperature: float = 0, **options) -> Extraction:
     response = client.chat.completions.create(
         model=model,
-        temperature=0,
+        temperature=temperature,
         messages=[
             {"role": "system", "content": PROMPT},
             {"role": "user", "content": [

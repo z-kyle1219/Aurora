@@ -635,6 +635,8 @@ def test_api_int_016__kimi_reviews_only_critical_doubts(
     assert [(event["reason"], event["http_status"]) for event in events
             if event["event"] == "kimi_review_failed"] == [("invalid_response", None), ("api_error", 401)]
     assert len(reviewer.calls) == 4
+    assert all(call["temperature"] == 0.6 for call in reviewer.calls)
+    assert all(call["temperature"] == 0 for call in primary.calls)
     assert all(call["model"] == "kimi-test-model" and call["messages"] == primary.calls[0]["messages"]
                for call in reviewer.calls)
     primary.assert_exhausted()
