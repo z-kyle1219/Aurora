@@ -356,6 +356,84 @@ def test_api_int_003__owners_cannot_access_each_others_sessions(tmp_path, http_r
     assert request(a, "GET", f"{path}/messages") == (200, {"messages": []})
 
 
+def test_api_int_019__learning_records_across_sessions(
+    tmp_path, monkeypatch, http_request, tiny_vector_data,
+):
+    database = tmp_path / "chat.sqlite3"
+    vectors, chunks = tiny_vector_data
+    store = VectorStore(chunks, vectors)
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "offline")
+    monkeypatch.setattr("aurora.chat_service._generate_title", lambda *_: "运放复练")
+    monkeypatch.setattr(pipeline, "rewrite_question", lambda question, history: question)
+    monkeypatch.setattr(pipeline, "route", lambda _: {"circuit_type": router.TYPE_OPAMP})
+    calls = []
+
+    def answer(question, **kwargs):
+        calls.append(question)
+        return "请分析这个波形。", []
+
+    monkeypatch.setattr(pipeline, "run_agent", answer)
+
+    def new_chat(app):
+        session = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
+        path = f"/api/v1/sessions/{session}/messages"
+
+        def send(content):
+            status, reply = http_request(app, "POST", path, {"content": content})
+            assert status == 200, reply
+            return reply["content"]
+
+        return send
+
+    endpoint = "/api/v1/learning"
+    app = api.create_app(database, store, owner_id="a")
+    with connect(database) as db:
+        db.execute("CREATE TABLE learning_profiles (owner_id TEXT PRIMARY KEY, swing_state TEXT)")
+        db.execute("INSERT INTO learning_profiles VALUES ('a', '待复练')")
+    app = api.create_app(database, store, owner_id="a")
+    skill = http_request(app, "GET", endpoint)[1]["records"][0]
+    assert skill["status"] == "待复练"
+    topic = "运放输出摆幅"
+    for data in (
+        {"kind": "goal", "title": "解释实验削顶", "status": "进行中", "topic": topic},
+        {"kind": "task", "title": "反相放大实验", "status": "进行中", "topic": topic,
+         "detail": "已接线", "next_step": "测量摆幅"},
+        {"kind": "preference", "presentation": "图或波形优先"},
+    ):
+        assert http_request(app, "POST", endpoint, data)[0] == 201
+    assert http_request(app, "POST", endpoint, {"kind": "skill", "status": "未知"})[0] == 422
+    new_chat(app)
+    assert calls == []
+    app = api.create_app(database, store, owner_id="a")
+    send = new_chat(app)
+    other_app = api.create_app(database, store, owner_id="b")
+    other = new_chat(other_app)
+    question = "反相运放的输出波形为什么削顶？"
+    assert len(http_request(app, "GET", endpoint)[1]["records"]) == 4
+    assert http_request(other_app, "GET", endpoint)[1]["records"] == []
+    skill_path = f"{endpoint}/{skill['id']}"
+    assert http_request(other_app, "DELETE", skill_path)[0] == 404
+    send(question)
+    assert calls[-1].startswith(question)
+    for value in ("先提示学生估算理想输出", "解释实验削顶", "测量摆幅", "图或波形优先"):
+        assert value in calls[-1]
+    other(question)
+    assert calls[-1] == question
+    send("如何计算反相运放的闭环增益？")
+    assert "图或波形优先" in calls[-1]
+    assert "运放输出摆幅" not in calls[-1]
+    update = {key: value for key, value in skill.items() if key not in {"id", "updated_at"}}
+    update["status"] = "已掌握"
+    assert http_request(other_app, "PUT", skill_path, update)[0] == 404
+    assert http_request(app, "PUT", skill_path, update)[0] == 200
+    send(question)
+    assert "请学生独立判断" in calls[-1]
+    assert http_request(app, "DELETE", skill_path)[0] == 204
+    send(question)
+    assert "请学生独立判断" not in calls[-1]
+    assert "测量摆幅" in calls[-1]
+
+
 def test_api_int_004__overlapping_requests_keep_both_turns(tmp_path, monkeypatch, http_request):
     """API-INT-004：第二个请求读到第一轮已提交的历史。"""
     request = http_request

@@ -145,6 +145,9 @@ class ChatService:
             first_turn = not session.context()
             self.require_ready()
             stream_options = {"on_delta": on_delta} if on_delta is not None else {}
+            records = self.storage.learning_records(owner_id)
+            if records:
+                stream_options["learning_records"] = records
             try:
                 if image_context and re.search(
                     r"都做|都解|继续|接着|上[面一]|刚才|这(?:张图|道题|个题|几题)|那(?:张图|道题|几题)|图[中里上]"

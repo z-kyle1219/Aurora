@@ -1,3 +1,5 @@
+import { setupLearning } from "./learning.js";
+
 const api = "api/v1/sessions";
 const byId = (id) => document.getElementById(id);
 const history = byId("history");
@@ -21,6 +23,7 @@ let sendBolt = null;
 let needsReload = false;
 let turns = [];
 let historyLoad = null;
+const learning = setupLearning({ request, element, toggleMenu, transcript, composer });
 const cachedHistories = new Map();
 const pendingReplies = new Map();
 const failedReplies = new Map();
@@ -541,7 +544,7 @@ async function togglePinned(session) {
   renderHistory();
 }
 
-function renderMessage(turn) {
+function renderMessage(turn, previous) {
   const assistant = turn.role === "assistant";
   const article = element("article", assistant ? "message assistant" : "message user");
   if (assistant) {
@@ -566,6 +569,12 @@ function renderMessage(turn) {
     }
   }
   article.append(body);
+  if (assistant && !turn.kind && previous?.role === "user" && !previous.kind) {
+    const record = element("button", "learning-capture", "记录这次发现");
+    record.type = "button";
+    record.addEventListener("click", () => learning.capture(previous, turn));
+    article.append(record);
+  }
   if (turn.kind === "image_description" && !turn.confirmed) {
     const confirm = element("button", "confirm-description", "使用这张图");
     confirm.type = "button";
@@ -1032,7 +1041,7 @@ function renderTurns() {
     stopReplyPulse();
     stopReplyPulse = null;
   }
-  messages.replaceChildren(...turns.map(renderMessage));
+  messages.replaceChildren(...turns.map((turn, index) => renderMessage(turn, turns[index - 1])));
   if (pending) {
     const turn = pending.image
       ? { role: "user", content: pending.content, image: pending.image }
@@ -1057,6 +1066,7 @@ function renderTurns() {
 
 async function openChat(id) {
   if (busy) return;
+  learning.close();
   toggleMenu(false);
   if (active !== id) question.value = "";
   clearImage();

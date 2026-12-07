@@ -24,6 +24,7 @@ from aurora.chat_service import ChatError, ChatService
 from aurora.chat_storage import AccountUnavailable, ChatStorage, ImageNotFound, SessionNotFound
 from aurora.context_budget import ContextBudgetExceeded
 from aurora.diagnostics import log_event, request_id
+from aurora.learning_profile import LearningRecord
 from aurora.vector_store import VectorStore
 
 _MAX_BODY = 65536
@@ -143,6 +144,29 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     sessions = "/api/v1/sessions"
     messages = sessions + "/{session_id}/messages"
     images = sessions + "/{session_id}/images"
+    learning = "/api/v1/learning"
+
+    @app.get(learning)
+    def list_learning(owner_id: str = Depends(resolve_owner)) -> dict:
+        return {"records": storage.learning_records(owner_id)}
+
+    @app.post(learning, status_code=201)
+    def create_learning(body: LearningRecord, owner_id: str = Depends(resolve_owner)) -> dict:
+        return storage.save_learning_record(owner_id, body)
+
+    @app.put(learning + "/{record_id}")
+    def update_learning(record_id: str, body: LearningRecord,
+                        owner_id: str = Depends(resolve_owner)) -> dict:
+        record = storage.save_learning_record(owner_id, body, record_id)
+        if record is None:
+            raise HTTPException(404, "学习记录不存在")
+        return record
+
+    @app.delete(learning + "/{record_id}", status_code=204)
+    def delete_learning(record_id: str, owner_id: str = Depends(resolve_owner)) -> Response:
+        if not storage.delete_learning_record(owner_id, record_id):
+            raise HTTPException(404, "学习记录不存在")
+        return Response(status_code=204)
 
     @app.middleware("http")
     async def local_requests(request: Request, call_next):

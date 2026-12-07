@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from aurora.vision import decode_image
+from aurora.learning_profile import LearningRecord
 
 
 def connect(database: Path) -> sqlite3.Connection:
@@ -68,6 +69,27 @@ def initialize(db: sqlite3.Connection, development_owner: str | None) -> None:
         db.execute(
             "CREATE INDEX IF NOT EXISTS messages_attachment_idx "
             "ON messages(session_id, attachment_id, kind)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS learning_records ("
+            "owner_id TEXT NOT NULL REFERENCES accounts(id), id TEXT NOT NULL, "
+            "payload TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (owner_id, id))"
+        )
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'learning_profiles' AND type = 'table'").fetchone():
+            for owner, state in db.execute(
+                "SELECT p.owner_id, p.swing_state FROM learning_profiles p "
+                "JOIN accounts a ON a.id = p.owner_id WHERE a.deleted_at IS NULL"
+            ):
+                record = LearningRecord(kind="skill", title="运放输出摆幅", topic="运放输出摆幅",
+                                        status=state, detail="从原学习画像迁移的学生自报状态。")
+                db.execute("INSERT OR IGNORE INTO learning_records VALUES (?, ?, ?, ?)",
+                           (owner, "opamp-swing", record.model_dump_json(), now_ms()))
+            db.execute("DROP TRIGGER IF EXISTS clear_deleted_account_profile")
+            db.execute("DROP TABLE learning_profiles")
+        db.execute(
+            "CREATE TRIGGER IF NOT EXISTS clear_deleted_account_records AFTER UPDATE OF deleted_at ON accounts "
+            "WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL BEGIN "
+            "DELETE FROM learning_records WHERE owner_id = NEW.id; END"
         )
         if "history" in columns:
             for session_id, raw in db.execute("SELECT id, history FROM sessions"):
@@ -336,6 +358,49 @@ class ChatStorage:
                 if active:
                     image_context = active[0]
         return title, history, image_turns, image_id, ambiguous, image_context
+
+    def learning_records(self, owner_id: str) -> list[dict]:
+        """按更新时间返回该账号的学习记录。"""
+        with closing(connect(self.database)) as db:
+            return [
+                {"id": record_id, **json.loads(payload), "updated_at": updated_at}
+                for record_id, payload, updated_at in db.execute(
+                    "SELECT id, payload, updated_at FROM learning_records WHERE owner_id = ? "
+                    "ORDER BY updated_at DESC, id", (owner_id,),
+                )
+            ]
+
+    def save_learning_record(self, owner_id: str, record: LearningRecord,
+                             record_id: str | None = None) -> dict | None:
+        """新增记录或更新已有记录，偏好每账号保留一份。"""
+        with closing(connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM accounts WHERE id = ? AND deleted_at IS NULL",
+                              (owner_id,)).fetchone():
+                raise AccountUnavailable
+            payload, updated_at = record.model_dump_json(), now_ms()
+            if record_id is not None:
+                updated = db.execute(
+                    "UPDATE learning_records SET payload = ?, updated_at = ? "
+                    "WHERE owner_id = ? AND id = ? AND json_extract(payload, '$.kind') = ?",
+                    (payload, updated_at, owner_id, record_id, record.kind),
+                )
+                if not updated.rowcount:
+                    return None
+            else:
+                record_id = "preferences" if record.kind == "preference" else uuid4().hex
+                db.execute(
+                    "INSERT INTO learning_records VALUES (?, ?, ?, ?) ON CONFLICT(owner_id, id) "
+                    "DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+                    (owner_id, record_id, payload, updated_at),
+                )
+            return {"id": record_id, **record.model_dump(mode="json"), "updated_at": updated_at}
+
+    def delete_learning_record(self, owner_id: str, record_id: str) -> bool:
+        """删除该账号的一条学习记录。"""
+        with closing(connect(self.database)) as db, db:
+            return bool(db.execute("DELETE FROM learning_records WHERE owner_id = ? AND id = ?",
+                                   (owner_id, record_id)).rowcount)
 
     def commit_turn(self, session_id: str, owner_id: str, turns: list[dict], *,
                     image_id: str | None, title: str | None) -> None:
