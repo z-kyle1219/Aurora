@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from datetime import date
 
 from openai import OpenAIError
@@ -13,6 +14,10 @@ from aurora.learning_profile import LearningRecord
 
 
 CLARIFICATION_PREFIX = "你想更正哪条学习记录？"
+_BEGINNER_QUESTION = re.compile(
+    r"(?:啥是|什么是|什么叫|请问什么是)\s*(?P<topic>[\u4e00-\u9fffA-Za-z0-9]{2,30}?)"
+    r"[？?，,。\s]*我\s*(?:是\s*)?(?:[0０零]\s*基础|完全没学过)[。？！!?\s]*"
+)
 
 
 class LearningChange(BaseModel):
@@ -36,6 +41,15 @@ def capture_learning(question: str, records: list[dict], previous_question: str,
     """仅用当前发言作证据，历史仅用于消解指代。"""
     if not question.strip():
         return LearningCapture()
+    beginner = _BEGINNER_QUESTION.fullmatch(question.strip())
+    fallback = LearningCapture()
+    if beginner:
+        topic = beginner["topic"]
+        fallback.changes.append(LearningChange(
+            record=LearningRecord(kind="skill", title=topic, topic=topic,
+                                  status="待入门", detail="用户自述零基础"),
+            evidence=beginner[0],
+        ))
     known = [{key: record[key] for key in ("id", *LearningRecord.model_fields) if key in record}
              for record in records[:40]]
     try:
@@ -86,7 +100,9 @@ def capture_learning(question: str, records: list[dict], previous_question: str,
             ))
             if len(proposal.clarify_ids) >= 2:
                 proposal.changes = [change for change in proposal.changes if not change.correction]
+            elif fallback.changes and not any(change.record.kind == "skill" for change in proposal.changes):
+                proposal.changes.extend(fallback.changes)
             return proposal
     except (OpenAIError, RuntimeError, ValidationError) as exc:
         log_event(logging.INFO, "learning_capture_failed", error_type=type(exc).__name__)
-    return LearningCapture()
+    return fallback

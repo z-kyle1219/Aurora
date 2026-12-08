@@ -64,6 +64,7 @@ def test_api_int_020__captures_learning_and_applies_corrections(
              "evidence": "零基础指频率响应"},
         ]},
         None,
+        None,
     ])
     captured = []
     ids = {}
@@ -120,7 +121,12 @@ def test_api_int_020__captures_learning_and_applies_corrections(
     send("这题怎么做？")
     assert "skill" not in records()
     assert send("谢谢") == "答复"
-    assert len(captured) == 5
+    send("啥是负反馈电路我0基础")
+    skill = records()["skill"]
+    assert (skill["topic"], skill["status"], skill["evidence"]) == (
+        "负反馈电路", "待入门", "啥是负反馈电路我0基础",
+    )
+    assert len(captured) == 6
 
 
 @pytest.mark.parametrize(("intent", "finish_reason"), [
