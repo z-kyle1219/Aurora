@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 
 from aurora import agent, api, config, pipeline, rag, rewrite, router, vision
 from aurora.chat_storage import connect
-from aurora.learning_capture import LearningCapture, capture_learning
+from aurora.learning_capture import LearningCapture, LearningChange, LearningManagement, capture_learning
+from aurora.learning_profile import LearningRecord
 from aurora.vector_store import VectorStore
 
 
@@ -24,6 +25,38 @@ IMAGE = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nexample")
 @pytest.fixture(autouse=True)
 def isolate_learning_capture(monkeypatch):
     monkeypatch.setattr("aurora.chat_service.capture_learning", lambda *_: LearningCapture())
+
+
+def test_api_int_021__manage_learning(tmp_path, monkeypatch, http_request):
+    database = tmp_path / "chat.sqlite3"
+    app = api.create_app(database, None, owner_id="a")
+    other = api.create_app(database, None, owner_id="b")
+    endpoint = "/api/v1/learning"
+    initial = LearningRecord(kind="skill", title="负反馈", topic="负反馈", status="待入门")
+    _, record = http_request(app, "POST", endpoint, initial.model_dump(mode="json"))
+
+    def capture(content, records, previous_question, previous_clarification, *, manage):
+        assert manage and records == [record]
+        if content == "我的进度如何？":
+            return LearningManagement(answer=records[0]["status"])
+        if content == "出错":
+            return LearningCapture()
+        return LearningManagement(answer="收到", changes=[LearningChange(
+            record=initial.model_copy(update={"status": "练习中"}), evidence=content,
+            target_id=record["id"], correction=True,
+        )])
+
+    monkeypatch.setattr(api, "capture_learning", capture)
+    assert http_request(app, "POST", endpoint + "/manage", {"content": "我的进度如何？"}) == (
+        200, {"answer": "待入门", "updated": 0},
+    )
+    assert http_request(app, "POST", endpoint + "/manage", {"content": "出错"})[0] == 502
+    assert http_request(app, "POST", endpoint + "/manage", {"content": "更新为练习中"}) == (
+        200, {"answer": "收到", "updated": 1},
+    )
+    updated, = http_request(app, "GET", endpoint)[1]["records"]
+    assert (updated["id"], updated["status"], updated["origin"]) == (record["id"], "练习中", "management")
+    assert http_request(other, "GET", endpoint)[1]["records"] == []
 
 
 def test_api_int_020__captures_learning_and_applies_corrections(

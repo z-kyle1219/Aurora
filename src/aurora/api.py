@@ -24,6 +24,7 @@ from aurora.chat_service import ChatError, ChatService
 from aurora.chat_storage import AccountUnavailable, ChatStorage, ImageNotFound, SessionNotFound
 from aurora.context_budget import ContextBudgetExceeded
 from aurora.diagnostics import log_event, request_id
+from aurora.learning_capture import LearningManagement, capture_learning
 from aurora.learning_profile import LearningRecord
 from aurora.vector_store import VectorStore
 
@@ -81,6 +82,10 @@ class ImageInput(BaseModel):
 class SessionUpdate(BaseModel):
     title: StrictStr | None = None
     pinned: bool | None = None
+
+
+class LearningQuery(BaseModel):
+    content: StrictStr = Field(min_length=1, max_length=4000, pattern=r"\S")
 
 
 class ImageDraft(BaseModel):
@@ -149,6 +154,20 @@ def create_app(database: Path, store: VectorStore | None, *, owner_id: str | Non
     @app.get(learning)
     def list_learning(owner_id: str = Depends(resolve_owner)) -> dict:
         return {"records": storage.learning_records(owner_id)}
+
+    @app.post(learning + "/manage")
+    def manage_learning(body: LearningQuery, owner_id: str = Depends(resolve_owner)) -> dict:
+        records = storage.learning_records(owner_id)
+        proposal = capture_learning(body.content, records, "", "", manage=True)
+        if not isinstance(proposal, LearningManagement):
+            raise ChatError("upstream_error", "暂时无法处理学习画像，请重试")
+        if len(proposal.clarify_ids) >= 2:
+            names = [record["title"] or "学习偏好" for record in records
+                     if record["id"] in proposal.clarify_ids]
+            return {"answer": "请在下一条消息中写明要修改的条目和新内容：" + "、".join(names), "updated": 0}
+        changes = proposal.changes
+        updated = storage.apply_learning_changes(None, owner_id, changes, records) if changes else 0
+        return {"answer": proposal.answer, "updated": updated}
 
     @app.post(learning, status_code=201)
     def create_learning(body: LearningRecord, owner_id: str = Depends(resolve_owner)) -> dict:

@@ -403,8 +403,8 @@ class ChatStorage:
             return bool(db.execute("DELETE FROM learning_records WHERE owner_id = ? AND id = ?",
                                    (owner_id, record_id)).rowcount)
 
-    def apply_learning_changes(self, session_id: str, owner_id: str, changes: list[LearningChange],
-                               snapshot: list[dict]) -> None:
+    def apply_learning_changes(self, session_id: str | None, owner_id: str, changes: list[LearningChange],
+                               snapshot: list[dict]) -> int:
         """合并提取结果，保护提取期间发生的编辑和删除。"""
         def identity(record: dict) -> tuple[str, str, str]:
             kind = record["kind"]
@@ -412,9 +412,14 @@ class ChatStorage:
                     record["title"].casefold() if kind in {"goal", "task"} else "")
 
         previous = {record["id"]: record for record in snapshot}
+        applied = 0
         with closing(connect(self.database)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            self._session_title(db, session_id, owner_id)
+            if session_id is not None:
+                self._session_title(db, session_id, owner_id)
+            elif not db.execute("SELECT 1 FROM accounts WHERE id = ? AND deleted_at IS NULL",
+                                (owner_id,)).fetchone():
+                raise AccountUnavailable
             current = {
                 record_id: {"id": record_id, **json.loads(payload), "updated_at": updated_at}
                 for record_id, payload, updated_at in db.execute(
@@ -445,8 +450,12 @@ class ChatStorage:
                             if field not in change.record.model_fields_set:
                                 payload[field] = old[field]
                 target = target or ("preferences" if change.record.kind == "preference" else uuid4().hex)
-                payload.update(origin="correction" if change.correction else "conversation",
-                               evidence=change.evidence, source_session_id=session_id)
+                payload.update(
+                    origin="management" if session_id is None else
+                    ("correction" if change.correction else "conversation"),
+                    evidence=change.evidence,
+                    source_session_id=session_id or (old or {}).get("source_session_id"),
+                )
                 updated_at = now_ms()
                 db.execute(
                     "INSERT INTO learning_records VALUES (?, ?, ?, ?) ON CONFLICT(owner_id, id) "
@@ -454,6 +463,8 @@ class ChatStorage:
                     (owner_id, target, json.dumps(payload, ensure_ascii=False), updated_at),
                 )
                 current[target] = {"id": target, **payload, "updated_at": updated_at}
+                applied += 1
+        return applied
 
     def commit_turn(self, session_id: str, owner_id: str, turns: list[dict], *,
                     image_id: str | None, title: str | None) -> None:

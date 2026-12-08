@@ -36,14 +36,18 @@ class LearningCapture(BaseModel):
     clarify_ids: list[str] = Field(default_factory=list, max_length=5)
 
 
+class LearningManagement(LearningCapture):
+    answer: str = Field(min_length=1, max_length=2000)
+
+
 def capture_learning(question: str, records: list[dict], previous_question: str,
-                     previous_clarification: str) -> LearningCapture:
+                     previous_clarification: str, *, manage: bool = False) -> LearningCapture:
     """仅用当前发言作证据，历史仅用于消解指代。"""
     if not question.strip():
         return LearningCapture()
     beginner = _BEGINNER_QUESTION.fullmatch(question.strip())
     fallback = LearningCapture()
-    if beginner:
+    if beginner and not manage:
         topic = beginner["topic"]
         fallback.changes.append(LearningChange(
             record=LearningRecord(kind="skill", title=topic, topic=topic,
@@ -72,6 +76,11 @@ def capture_learning(question: str, records: list[dict], previous_question: str,
                         "目标和任务 status 为进行中或已完成。期限可根据输入日期换算，无法确定省略。"
                         "没有证据时返回空数组。record 只允许以下字段与类型："
                         + json.dumps(LearningRecord.model_json_schema(), ensure_ascii=False)
+                        + ("\n当前是学习画像管理弹窗。额外返回 answer 字段，用中文直接回答用户画像问题，"
+                           "可以根据记录建议学习计划。只有用户明确要求保存或修改时才生成 changes，"
+                           "把明确更新现有条目的操作标记 correction=true。提问、假设和讨论不得写入。"
+                           "不要声称变更已保存，服务端会单独报告保存结果。"
+                           "用户明确指定已掌握时允许按其要求设置该状态。" if manage else "")
                     )},
                     {"role": "user", "content": json.dumps({
                         "today": date.today().isoformat(), "question": question[:4000],
@@ -82,15 +91,16 @@ def capture_learning(question: str, records: list[dict], previous_question: str,
                 response_format={"type": "json_object"},
                 temperature=0,
                 max_tokens=1400,
-                timeout=5.0,
+                timeout=20.0 if manage else 5.0,
             )
         if response.choices and response.choices[0].finish_reason == "stop":
-            proposal = LearningCapture.model_validate_json(response.choices[0].message.content or "")
+            schema = LearningManagement if manage else LearningCapture
+            proposal = schema.model_validate_json(response.choices[0].message.content or "")
             by_id = {record["id"]: record for record in known}
             proposal.changes = [
                 change for change in proposal.changes
                 if change.evidence in question[:4000]
-                and change.record.status != "已掌握"
+                and (manage or change.record.status != "已掌握")
                 and (not change.correction or change.target_id is not None)
                 and (change.target_id is None or
                      by_id.get(change.target_id, {}).get("kind") == change.record.kind)

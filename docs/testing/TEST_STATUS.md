@@ -17,8 +17,8 @@
 ## 最近一次验收
 
 - 日期：2026-12-08
-- revision：`4add4ab` 工作区修改
-- 验收记录：`runs/2026-12-08-learning-capture.md`
+- revision：`785febb` 工作区修改
+- 验收记录：`runs/2026-12-08-learning-management.md`
 
 ## 当前阻塞
 
