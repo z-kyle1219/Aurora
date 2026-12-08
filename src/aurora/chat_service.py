@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from sqlite3 import Error as SQLiteError
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from threading import Lock
@@ -11,9 +12,10 @@ from uuid import uuid4
 from openai import APIError, OpenAIError
 
 from aurora import config, pipeline, vision
-from aurora.chat_storage import ChatStorage
+from aurora.chat_storage import AccountUnavailable, ChatStorage, SessionNotFound
 from aurora.context_budget import ContextBudgetExceeded
 from aurora.diagnostics import log_event
+from aurora.learning_capture import CLARIFICATION_PREFIX, capture_learning
 from aurora.session import Session
 from aurora.vector_store import VectorStore
 
@@ -143,6 +145,12 @@ class ChatService:
                 if display_content:
                     content += f"\n学生补充或更正（以此为准）：\n{original_content}"
             first_turn = not session.context()
+            previous_question = history[-2]["content"] if len(history) >= 2 else ""
+            previous_clarification = ""
+            if history:
+                last_paragraph = history[-1]["content"].rsplit("\n\n", 1)[-1]
+                if last_paragraph.startswith(CLARIFICATION_PREFIX):
+                    previous_clarification = last_paragraph
             self.require_ready()
             stream_options = {"on_delta": on_delta} if on_delta is not None else {}
             records = self.storage.learning_records(owner_id)
@@ -171,6 +179,15 @@ class ChatService:
                 )
                 title = _generate_title(first_question["content"], first_answer["content"])
             user_turn, assistant_turn = session.context()[-2:]
+            capture = capture_learning(original_content, records, previous_question, previous_clarification)
+            if len(capture.clarify_ids) >= 2:
+                names = [record["title"] or "讲解偏好" for record in records
+                         if record["id"] in capture.clarify_ids]
+                clarification = "\n\n" + CLARIFICATION_PREFIX + "、".join(f"「{name}」" for name in names) + "。"
+                result["answer"] += clarification
+                assistant_turn = {**assistant_turn, "content": result["answer"]}
+                if on_delta is not None:
+                    on_delta(clarification)
             if image_id:
                 user_turn = {**user_turn, "image_id": image_id,
                              "display_content": display_content or "确认描述并提问"}
@@ -179,4 +196,9 @@ class ChatService:
             self.storage.commit_turn(
                 session_id, owner_id, [user_turn, assistant_turn], image_id=image_id, title=title,
             )
+            if capture.changes:
+                try:
+                    self.storage.apply_learning_changes(session_id, owner_id, capture.changes, records)
+                except (SQLiteError, AccountUnavailable, SessionNotFound) as exc:
+                    log_event(logging.WARNING, "learning_save_failed", error_type=type(exc).__name__)
             return {**result, "title": title, "image_id": image_id}

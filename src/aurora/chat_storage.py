@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from aurora.vision import decode_image
+from aurora.learning_capture import LearningChange
 from aurora.learning_profile import LearningRecord
 
 
@@ -401,6 +402,58 @@ class ChatStorage:
         with closing(connect(self.database)) as db, db:
             return bool(db.execute("DELETE FROM learning_records WHERE owner_id = ? AND id = ?",
                                    (owner_id, record_id)).rowcount)
+
+    def apply_learning_changes(self, session_id: str, owner_id: str, changes: list[LearningChange],
+                               snapshot: list[dict]) -> None:
+        """合并提取结果，保护提取期间发生的编辑和删除。"""
+        def identity(record: dict) -> tuple[str, str, str]:
+            kind = record["kind"]
+            return (kind, record["topic"].casefold(),
+                    record["title"].casefold() if kind in {"goal", "task"} else "")
+
+        previous = {record["id"]: record for record in snapshot}
+        with closing(connect(self.database)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._session_title(db, session_id, owner_id)
+            current = {
+                record_id: {"id": record_id, **json.loads(payload), "updated_at": updated_at}
+                for record_id, payload, updated_at in db.execute(
+                    "SELECT id, payload, updated_at FROM learning_records WHERE owner_id = ?", (owner_id,),
+                )
+            }
+            for change in changes:
+                payload = change.record.model_dump(mode="json")
+                key = identity(payload)
+                matches = [item["id"] for item in current.values() if identity(item) == key]
+                target = change.target_id or (matches[0] if len(matches) == 1 else None)
+                if any(record_id != target for record_id in matches):
+                    continue
+                if target is None and any(identity(item) == key for item in previous.values()):
+                    continue
+                old = current.get(target)
+                if target is not None and (old is None or old != previous.get(target)):
+                    continue
+                if old:
+                    if old.get("evidence") == change.evidence:
+                        continue
+                    if old.get("origin") == "correction" and not change.correction:
+                        continue
+                    if old["status"] == "已掌握" and not change.correction:
+                        continue
+                    if change.record.kind == "preference":
+                        for field in ("presentation", "guidance"):
+                            if field not in change.record.model_fields_set:
+                                payload[field] = old[field]
+                target = target or ("preferences" if change.record.kind == "preference" else uuid4().hex)
+                payload.update(origin="correction" if change.correction else "conversation",
+                               evidence=change.evidence, source_session_id=session_id)
+                updated_at = now_ms()
+                db.execute(
+                    "INSERT INTO learning_records VALUES (?, ?, ?, ?) ON CONFLICT(owner_id, id) "
+                    "DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at",
+                    (owner_id, target, json.dumps(payload, ensure_ascii=False), updated_at),
+                )
+                current[target] = {"id": target, **payload, "updated_at": updated_at}
 
     def commit_turn(self, session_id: str, owner_id: str, turns: list[dict], *,
                     image_id: str | None, title: str | None) -> None:

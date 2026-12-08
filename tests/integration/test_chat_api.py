@@ -14,10 +14,113 @@ from fastapi.testclient import TestClient
 
 from aurora import agent, api, config, pipeline, rag, rewrite, router, vision
 from aurora.chat_storage import connect
+from aurora.learning_capture import LearningCapture, capture_learning
 from aurora.vector_store import VectorStore
 
 
 IMAGE = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nexample").decode("ascii")
+
+
+@pytest.fixture(autouse=True)
+def isolate_learning_capture(monkeypatch):
+    monkeypatch.setattr("aurora.chat_service.capture_learning", lambda *_: LearningCapture())
+
+
+def test_api_int_020__captures_learning_and_applies_corrections(
+    tmp_path, monkeypatch, http_request,
+):
+    from types import SimpleNamespace
+
+    app = api.create_app(tmp_path / "chat.sqlite3", VectorStore())
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "offline")
+    monkeypatch.setattr("aurora.chat_service._generate_title", lambda *_: "复习")
+    monkeypatch.setattr("aurora.chat_service.capture_learning", capture_learning)
+
+    def answer(question, store, *, session, **kwargs):
+        session.add_turn(question, "答复")
+        return {"answer": "答复", "circuit_type": "concept", "hits": []}
+
+    monkeypatch.setattr(pipeline, "run", answer)
+    session_id = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
+    path = f"/api/v1/sessions/{session_id}/messages"
+    endpoint = "/api/v1/learning"
+    proposals = iter([
+        {"changes": [
+            {"record": {"kind": "skill", "title": "输出摆幅", "topic": "运放输出摆幅", "status": "待入门"},
+             "evidence": "摆幅零基础"},
+            {"record": {"kind": "goal", "title": "准备期末", "topic": "运放", "status": "进行中"},
+             "evidence": "准备期末"},
+            {"record": {"kind": "task", "title": "习题三", "topic": "削顶", "status": "进行中",
+                        "detail": "已算出增益", "next_step": "判断削顶"}, "evidence": "继续习题三"},
+            {"record": {"kind": "preference", "detail": "先看例题"}, "evidence": "以后先看例题"},
+        ]},
+        {"clarify_ids": ["skill", "task"]},
+        {"changes": [
+            {"record": {"kind": "skill", "title": "频率响应", "topic": "频率响应", "status": "待入门"},
+             "evidence": "零基础指频率响应", "target_id": "skill", "correction": True},
+        ]},
+        {"changes": [
+            {"record": {"kind": "skill", "title": "频率响应", "topic": "频率响应", "status": "待入门"},
+             "evidence": "零基础指频率响应"},
+        ]},
+        None,
+    ])
+    captured = []
+    ids = {}
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def with_options(self, *, max_retries):
+            assert max_retries == 0
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=self.create)))
+
+        def create(self, *, messages, response_format, **kwargs):
+            assert response_format == {"type": "json_object"}
+            captured.append(json.loads(messages[-1]["content"]))
+            proposal = next(proposals)
+            if proposal is None:
+                raise RuntimeError("offline failure")
+            if "clarify_ids" in proposal:
+                proposal["clarify_ids"] = [ids[kind] for kind in proposal["clarify_ids"]]
+            for change in proposal.get("changes", []):
+                if "target_id" in change:
+                    change["target_id"] = ids[change["target_id"]]
+            return SimpleNamespace(choices=[SimpleNamespace(
+                finish_reason="stop", message=SimpleNamespace(content=json.dumps(proposal)),
+            )])
+
+    monkeypatch.setattr(config, "get_client", Client)
+
+    def send(question):
+        status, reply = http_request(app, "POST", path, {"content": question})
+        assert status == 200
+        assert captured[-1]["question"] == question
+        return reply["content"]
+
+    def records():
+        return {item["kind"]: item for item in http_request(app, "GET", endpoint)[1]["records"]}
+
+    send("摆幅零基础，准备期末，继续习题三，以后先看例题")
+    initial = records()
+    assert initial.keys() == {"skill", "goal", "task", "preference"}
+    ids.update({kind: record["id"] for kind, record in initial.items()})
+    assert initial["skill"]["evidence"] == "摆幅零基础"
+    assert initial["task"]["source_session_id"] == session_id
+    assert "你想更正哪条学习记录" in send("刚才那条记错了")
+    assert records() == initial
+    send("更正输出摆幅那条，零基础指频率响应")
+    corrected = records()["skill"]
+    assert (corrected["topic"], corrected["id"], corrected["origin"]) == ("频率响应", ids["skill"], "correction")
+    assert http_request(app, "DELETE", f"{endpoint}/{ids['skill']}")[0] == 204
+    send("这题怎么做？")
+    assert "skill" not in records()
+    assert send("谢谢") == "答复"
+    assert len(captured) == 5
 
 
 @pytest.mark.parametrize(("intent", "finish_reason"), [

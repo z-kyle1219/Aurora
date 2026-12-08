@@ -3,7 +3,7 @@ const labels = {
   goal: "学习目标", skill: "知识与技能", task: "实验与任务进度", preference: "学习偏好",
 };
 
-export function setupLearning({ request, element, toggleMenu, transcript, composer }) {
+export function setupLearning({ request, element, toggleMenu, transcript, composer, openChat }) {
   const get = (id) => document.getElementById(id);
   const view = get("learning");
   const entry = get("open-learning");
@@ -52,10 +52,11 @@ export function setupLearning({ request, element, toggleMenu, transcript, compos
     if (kind === "preference") {
       field("presentation", "呈现顺序", { options: ["", "图或波形优先", "公式优先"], value: record.presentation });
       field("guidance", "答题方式", { options: ["", "先给提示", "直接讲解"], value: record.guidance });
+      field("detail", "其他讲解偏好", { type: "textarea", value: record.detail, max: 500 });
     } else {
       field("title", kind === "skill" ? "知识或技能" : "标题", { value: record.title, max: 80, required: true });
       field("topic", "相关知识点", { value: record.topic, max: 80, required: true });
-      const options = kind === "skill" ? ["待复练", "练习中", "已掌握"] : ["进行中", "已完成"];
+      const options = kind === "skill" ? ["待入门", "待复练", "练习中", "已掌握"] : ["进行中", "已完成"];
       field("status", "状态", { options, value: record.status ?? options[0] });
       field("detail", { goal: "备注", skill: "作答依据", task: "当前步骤" }[kind],
         { type: "textarea", value: record.detail, max: 500 });
@@ -85,12 +86,17 @@ export function setupLearning({ request, element, toggleMenu, transcript, compos
         for (const record of entries) {
           const row = element("article", "learning-record");
           const info = element("div");
-          info.append(element("h3", "", record.title || [record.presentation, record.guidance].filter(Boolean).join(" · ")));
+          const title = record.title || [record.presentation, record.guidance].filter(Boolean).join(" · ") || label;
+          info.append(element("h3", "", title));
           const date = new Date(record.updated_at).toLocaleDateString("zh-CN");
           const meta = [record.topic, record.status, record.due_date && `截止 ${record.due_date}`, `更新于 ${date}`];
           info.append(element("p", "learning-meta", meta.filter(Boolean).join(" · ")));
           if (record.detail) info.append(element("p", "", record.detail));
           if (record.next_step) info.append(element("p", "", `下一步 · ${record.next_step}`));
+          if (record.evidence) {
+            const source = record.origin === "correction" ? "对话中纠正" : "从对话提取";
+            info.append(element("p", "learning-meta", `${source} · 「${record.evidence}」`));
+          }
           const actions = element("div", "learning-actions");
           actions.append(button("编辑", () => edit(kind, record)), button("删除", async () => {
             if (!window.confirm(`删除「${record.title || label}」？`)) return;
@@ -101,6 +107,11 @@ export function setupLearning({ request, element, toggleMenu, transcript, compos
               status.textContent = error.message;
             }
           }));
+          if (kind === "task" && record.source_session_id) {
+            actions.prepend(button("打开原对话", () => {
+              void openChat(record.source_session_id);
+            }));
+          }
           row.append(info, actions);
           section.append(row);
         }

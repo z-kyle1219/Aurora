@@ -201,7 +201,7 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
     session：可选的多轮会话状态。同一个 Session 连着传两轮，历史自动累积。
              不传就是单轮，行为和改造前完全一致（旧脚本一行都不用改）。
     image_context：当前追问所关联的已确认图片题面，供本轮模型请求使用。
-    learning_records：账号确认的跨会话学习记录，仅供本轮生成使用。
+    learning_records：账号的跨会话学习记录，仅供本轮生成使用。
 
     为什么 session 是 keyword-only（那个裸 `*`）：现有调用方都是
     `run(question, store)` 按位置传参，如果把 session 插在 store 之前，
