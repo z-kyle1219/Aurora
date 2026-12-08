@@ -1064,6 +1064,11 @@ function renderTurns() {
   transcript.scrollTop = transcript.scrollHeight;
 }
 
+function selectChat(id) {
+  active = id;
+  window.history.replaceState({ ...window.history.state, auroraSessionId: id }, "");
+}
+
 async function openChat(id) {
   if (busy) return;
   learning.close();
@@ -1071,7 +1076,7 @@ async function openChat(id) {
   if (active !== id) question.value = "";
   clearImage();
   unseenSessions.delete(id);
-  active = id;
+  selectChat(id);
   needsReload = false;
   const cached = pendingReplies.get(id)?.history ?? cachedHistories.get(id);
   const load = cached ? null : {};
@@ -1108,7 +1113,7 @@ async function openChat(id) {
 
 async function createChat() {
   const { session_id } = await request(api, { method: "POST" });
-  active = session_id;
+  selectChat(session_id);
   sessions.unshift({ session_id });
   turns = [];
   cachedHistories.set(session_id, turns);
@@ -1148,7 +1153,7 @@ async function deleteChat(id) {
   cachedHistories.delete(id);
   unseenSessions.delete(id);
   if (active === id) {
-    active = null;
+    selectChat(null);
     historyLoad = null;
     turns = [];
     question.value = "";
@@ -1163,8 +1168,9 @@ async function deleteChat(id) {
 
 newChat.addEventListener("click", () => {
   if (busy) return;
+  learning.close();
   toggleMenu(false);
-  active = null;
+  selectChat(null);
   historyLoad = null;
   turns = [];
   needsReload = false;
@@ -1362,12 +1368,18 @@ for (const button of examples) {
 async function start() {
   setBusy(true);
   let feedback = "无法加载登录信息，刷新页面可重试";
+  let restoredId;
   try {
     const account = await request("api/v1/auth/me");
     byId("account-name").textContent = account.nickname;
     byId("account-settings").hidden = false;
     feedback = "无法加载历史会话，刷新页面可重试";
     ({ sessions } = await request(api));
+    restoredId = window.history.state?.auroraSessionId;
+    if (restoredId && !sessions.some(({ session_id }) => session_id === restoredId)) {
+      selectChat(null);
+      restoredId = null;
+    }
     renderHistory();
     feedback = "";
   } catch (error) {
@@ -1375,6 +1387,7 @@ async function start() {
   } finally {
     setBusy(false, feedback);
   }
+  if (restoredId) await openChat(restoredId);
 }
 
 const logoutDialog = byId("logout-dialog");
