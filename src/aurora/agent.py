@@ -20,7 +20,9 @@ import logging
 
 from aurora.config import DEEPSEEK_MODEL, get_client
 from aurora.context_budget import MAX_OUTPUT_TOKENS, ContextBudgetExceeded, fit_history
-from aurora.diagnostics import log_event
+from time import perf_counter
+
+from aurora.diagnostics import log_event, log_timing
 from aurora.tools import TOOLS, execute_tool
 
 SYSTEM_PROMPT = """你是「Aurora」，一位严谨的模拟电子技术课程助教，专长是电路分析。
@@ -84,6 +86,7 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
     trace = []
 
     failure_trace = []
+    started = perf_counter()
     for round_number in range(1, max_rounds + 1):
         try:
             resp = client.chat.completions.create(
@@ -155,6 +158,7 @@ def run_agent(question, tools=TOOLS, validators=None, max_rounds=5, temperature=
 
         # 模型直接返回文本 → 最终回答
         elif msg.content:
+            log_timing("model_first_text", started)
             return msg.content, trace
 
         # 既没调工具、也没生成内容：区分「长度截断」与其它异常

@@ -394,6 +394,10 @@ class Session:
 
 聊天 API 通过 Uvicorn 输出结构化事件。每个 HTTP 请求生成独立 ID，通过 `X-Request-ID` 返回，并与本次请求中的分支及失败日志关联。Agent 的失败摘要记录原因和轮次，调试级别额外输出失败前的工具 trace。图片识别和文字答题拥有各自的请求 ID。
 
+按 `X-Request-ID` 筛选 `chat_timing` 事件可查看各阶段的 `elapsed_ms` 和 `status`。阶段包括 `rewrite`、`route`、`retrieve`、`model_first_text` 和 `persist_turn`。流式首段从发起生成到收到第一段正文计时，同步生成以收到完整正文为准，工具回环包含此前的模型调用和工具执行。静态答复不产生模型首段事件。
+
+冷启动复现时，重启进程后先问“请在教材里定位 PN 结的形成原理并注明出处”，确认日志分支为 `locate_rag`。保持同一进程，再发一次同类请求。首次构建关键词索引时会出现 `build_keyword_index`，该耗时已包含在 `retrieve` 内。使用两个响应各自的请求 ID 对照日志。
+
 Kimi 复核通过 `kimi_review_skipped`、`kimi_review_started`、`kimi_review_failed` 和 `kimi_review_completed` 记录跳过原因、上游错误类型与 HTTP 状态，以及题面匹配和剩余关键疑点。请求日志不记录密钥、原图或题面。
 
 ## 12. 测试与评测现状

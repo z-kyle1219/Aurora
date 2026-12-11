@@ -2,8 +2,10 @@
 
 from collections.abc import Callable
 
+from aurora.diagnostics import log_timing
 
-def collect_answer(stream, on_delta: Callable[[str], None]) -> str:
+
+def collect_answer(stream, on_delta: Callable[[str], None], *, started: float | None = None) -> str:
     """收集流式正文，遇到截断或断流时放弃本轮。"""
     parts = []
     finished = False
@@ -13,6 +15,8 @@ def collect_answer(stream, on_delta: Callable[[str], None]) -> str:
                 continue
             choice = chunk.choices[0]
             if choice.delta.content:
+                if not parts and started is not None:
+                    log_timing("model_first_text", started)
                 parts.append(choice.delta.content)
                 on_delta(choice.delta.content)
             if choice.finish_reason is not None:

@@ -167,6 +167,7 @@ def test_api_int_020__captures_learning_and_applies_corrections(
 ])
 def test_api_int_018__streams_before_completion_and_commits_only_complete_answers(
     intent, finish_reason, tmp_path, http_request, monkeypatch, tiny_vector_data, scripted_client_factory,
+    caplog,
 ):
     from types import SimpleNamespace
 
@@ -176,6 +177,7 @@ def test_api_int_018__streams_before_completion_and_commits_only_complete_answer
     session = http_request(app, "POST", "/api/v1/sessions")[1]["session_id"]
     path = f"/api/v1/sessions/{session}/messages"
     first_sent = Event()
+    expected_saved_count = 0
     monkeypatch.setattr(pipeline, "route", lambda _: {"circuit_type": "concept", "intent": intent})
     monkeypatch.setattr(rag, "encode_query", lambda _: np.asarray([1.0, 0.0], dtype="float32"))
 
@@ -192,13 +194,13 @@ def test_api_int_018__streams_before_completion_and_commits_only_complete_answer
             )])
             assert first_sent.wait(2), "上游结束前，HTTP 层应已发出正文"
             with sqlite3.connect(database) as db:
-                assert db.execute("SELECT count(*) FROM messages").fetchone() == (0,)
+                assert db.execute("SELECT count(*) FROM messages").fetchone() == (expected_saved_count,)
             if finish_reason is not None:
                 yield SimpleNamespace(choices=[SimpleNamespace(
                     delta=SimpleNamespace(content="第二段"), finish_reason=finish_reason,
                 )])
 
-    fake = scripted_client_factory([ModelStream()])
+    fake = scripted_client_factory([ModelStream()] * (2 if intent == "locate" else 1))
     monkeypatch.setattr(pipeline, "get_client", lambda: fake)
     monkeypatch.setattr(rag, "get_client", lambda: fake)
 
@@ -210,12 +212,22 @@ def test_api_int_018__streams_before_completion_and_commits_only_complete_answer
 
         await app(scope, receive, observe)
 
-    response = http_request(observe_stream, "POST", path + "/stream", {"content": "请作答"}, raw=True)
+    with caplog.at_level("INFO", logger="uvicorn.error.aurora"):
+        response = http_request(observe_stream, "POST", path + "/stream", {"content": "请作答"}, raw=True)
+    timings = [json.loads(record.getMessage()) for record in caplog.records
+               if record.name == "uvicorn.error.aurora" and '"chat_timing"' in record.getMessage()]
+    assert all(event["request_id"] == response.headers["x-request-id"] for event in timings)
+    stages = ["rewrite", "route"]
+    if intent == "locate":
+        stages += ["build_keyword_index", "retrieve"]
+    stages.append("model_first_text")
+    if finish_reason == "stop":
+        stages.append("persist_turn")
+    assert [event["stage"] for event in timings] == stages
     assert response.status_code == 200
     assert response.headers["x-accel-buffering"] == "no"
     assert response.headers["content-type"].startswith("text/event-stream")
     assert fake.last_call["stream"] is True
-    fake.assert_exhausted()
     packets = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line]
     assert packets[0] == {"type": "delta", "text": "第一段"}
     saved = http_request(app, "GET", path)[1]["messages"]
@@ -230,6 +242,23 @@ def test_api_int_018__streams_before_completion_and_commits_only_complete_answer
         assert packets[-1]["type"] == "error"
         assert packets[-1]["error"]["code"] == "upstream_error"
         assert saved == []
+
+    if intent == "locate":
+        expected_saved_count = 2
+        monkeypatch.setattr(pipeline, "rewrite_question", lambda question, history: question)
+        first_sent.clear()
+        caplog.clear()
+        with caplog.at_level("INFO", logger="uvicorn.error.aurora"):
+            warm = http_request(observe_stream, "POST", path + "/stream", {"content": "请继续"}, raw=True)
+        assert '"type": "done"' in warm.text
+        assert warm.headers["x-request-id"] != response.headers["x-request-id"]
+        warm_timings = [json.loads(record.getMessage()) for record in caplog.records
+                        if record.name == "uvicorn.error.aurora" and '"chat_timing"' in record.getMessage()]
+        assert all(event["request_id"] == warm.headers["x-request-id"] for event in warm_timings)
+        assert [event["stage"] for event in warm_timings] == [
+            "rewrite", "route", "retrieve", "model_first_text", "persist_turn",
+        ]
+    fake.assert_exhausted()
 
 
 def test_api_int_011__account_login_and_session_isolation(tmp_path, http_request):

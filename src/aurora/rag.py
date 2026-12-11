@@ -17,11 +17,13 @@
 """
 
 from collections.abc import Callable
+from time import perf_counter
 
 from aurora.answer_stream import collect_answer
 from aurora.config import DEEPSEEK_MODEL, get_client
 from aurora.context_budget import MAX_OUTPUT_TOKENS, fit_history
 from aurora.embedder import encode_query
+from aurora.diagnostics import log_timing, timed_stage
 from aurora.vector_store import SearchResult, VectorStore
 
 # RAG 系统提示词：和 v0 学伴的区别在于「引入了课件片段」这一新输入
@@ -44,8 +46,9 @@ def retrieve(store: VectorStore, question: str, top_k: int = 3) -> list[SearchRe
     """
     if top_k <= 0 or not len(store):
         return []
-    query_vector = encode_query(question)
-    return store.search_hybrid(question, query_vector, top_k=top_k)
+    with timed_stage("retrieve"):
+        query_vector = encode_query(question)
+        return store.search_hybrid(question, query_vector, top_k=top_k)
 
 
 def build_context(hits: list[SearchResult]) -> str:
@@ -90,6 +93,7 @@ def ask_rag(question: str, store: VectorStore, top_k: int = 3,
     messages = [{"role": "system", "content": system_prompt or RAG_SYSTEM_PROMPT}]
     messages.append({"role": "user", "content": user_message})
 
+    started = perf_counter()
     resp = client.chat.completions.create(
         model=DEEPSEEK_MODEL,
         messages=fit_history(messages, history),
@@ -98,6 +102,8 @@ def ask_rag(question: str, store: VectorStore, top_k: int = 3,
         **({"stream": True} if on_delta is not None else {}),
     )
     if on_delta is not None:
-        return collect_answer(resp, on_delta), hits
+        return collect_answer(resp, on_delta, started=started), hits
     answer = resp.choices[0].message.content
+    if answer:
+        log_timing("model_first_text", started)
     return answer, hits

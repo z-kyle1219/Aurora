@@ -22,7 +22,9 @@ from collections.abc import Callable
 
 from aurora.agent import run_agent
 from aurora.answer_stream import collect_answer
-from aurora.diagnostics import log_event
+from time import perf_counter
+
+from aurora.diagnostics import log_event, log_timing, timed_stage
 import logging
 from aurora.config import DEEPSEEK_MODEL, get_client
 from aurora.context_budget import MAX_OUTPUT_TOKENS, fit_history
@@ -117,13 +119,16 @@ def _answer_direct(question: str, history: list[dict], intent: str,
          + DIRECT_PROMPTS[intent]},
         {"role": "user", "content": question},
     ]
+    started = perf_counter()
     response = get_client().chat.completions.create(
         model=DEEPSEEK_MODEL, messages=fit_history(messages, history),
         temperature=0.3, max_tokens=MAX_OUTPUT_TOKENS,
         **({"stream": True} if on_delta is not None else {}),
     )
     if on_delta is not None:
-        return collect_answer(response, on_delta)
+        return collect_answer(response, on_delta, started=started)
+    if response.choices[0].message.content:
+        log_timing("model_first_text", started)
     return response.choices[0].message.content
 
 
@@ -215,14 +220,17 @@ def run(question: str, store: VectorStore | None = None, top_k: int = 3,
     # 生成侧仍然用学生的原话 + history —— 改写有损，不能让它污染答案。
     answer_question = question
     if image_context:
-        standalone = rewrite_question(question, history, image_context=image_context)
+        with timed_stage("rewrite"):
+            standalone = rewrite_question(question, history, image_context=image_context)
         image_material = f"【关联图片题面】\n{image_context}"
         answer_question = f"【学生本轮请求】\n{question}\n\n{image_material}"
         route_question = f"{answer_question}\n\n【补全指代的请求】\n{standalone}"
     else:
-        standalone = rewrite_question(question, history)
+        with timed_stage("rewrite"):
+            standalone = rewrite_question(question, history)
         route_question = standalone
-    route_info = route(route_question)
+    with timed_stage("route"):
+        route_info = route(route_question)
     circuit_type = route_info["circuit_type"]
     intent = route_info.get("intent")
     clarification = route_info.get("clarification")

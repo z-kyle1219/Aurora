@@ -14,7 +14,7 @@ from openai import APIError, OpenAIError
 from aurora import config, pipeline, vision
 from aurora.chat_storage import AccountUnavailable, ChatStorage, SessionNotFound
 from aurora.context_budget import ContextBudgetExceeded
-from aurora.diagnostics import log_event
+from aurora.diagnostics import log_event, timed_stage
 from aurora.learning_capture import CLARIFICATION_PREFIX, capture_learning
 from aurora.session import Session
 from aurora.vector_store import VectorStore
@@ -193,9 +193,10 @@ class ChatService:
                              "display_content": display_content or "确认描述并提问"}
             if before_commit is not None:
                 before_commit()
-            self.storage.commit_turn(
-                session_id, owner_id, [user_turn, assistant_turn], image_id=image_id, title=title,
-            )
+            with timed_stage("persist_turn"):
+                self.storage.commit_turn(
+                    session_id, owner_id, [user_turn, assistant_turn], image_id=image_id, title=title,
+                )
             if capture.changes:
                 try:
                     self.storage.apply_learning_changes(session_id, owner_id, capture.changes, records)

@@ -23,10 +23,12 @@ from dataclasses import asdict, dataclass
 from functools import cached_property
 from math import log1p
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
 from aurora.chunker import Chunk
+from aurora.diagnostics import log_timing
 
 
 def _terms(text: str):
@@ -64,6 +66,7 @@ class VectorStore:
 
     @cached_property
     def _keyword_index(self) -> dict[str, list[tuple[int, float]]]:
+        started = perf_counter()
         documents = [Counter(_terms(f"{chunk.heading} {chunk.text}")) for chunk in self.chunks]
         lengths = [document.total() for document in documents]
         mean_length = sum(lengths) / len(documents) if documents else 0
@@ -78,6 +81,7 @@ class VectorStore:
             for term, count in document.items():
                 score = weights[term] * 2.2 * count / (count + normalization)
                 postings[term].append((row, score))
+        log_timing("build_keyword_index", started)
         return postings
 
     def search_hybrid(
