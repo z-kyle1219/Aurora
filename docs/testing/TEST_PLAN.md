@@ -252,7 +252,7 @@ A 类列出的用例若在 `DEFECTS.md` 中查不到对应缺陷，不得计入�
 | RAG-UNIT-002 | rag | Unit | 空 hits 文案 | `build_context([])` | 返回 `""`；`ask_rag` 在空 hits 时返回"课件库还是空的…"且**不调用** `get_client` | 无 | 哨兵 client | P0 |
 | RAG-INT-001 | rag | Integration | query 与生成输入隔离 | `question="那 R1 换成 20k 呢"`、`query="反相比例电路 R1=20k 求 uo"`、含 history | `encode_query` 收到 query；user 消息含原问题与全部片段；history 顺序为 system→history→user；history 未被原地修改 | VectorStore 真、Embedding/LLM 假 | patch `aurora.rag.encode_query` 与 `get_client` | P0 |
 | RAG-INT-002 | rag | Integration | 自定义提示词生效 | `system_prompt="X"` / `None` | 分别使用 `"X"` 与 `RAG_SYSTEM_PROMPT`；`temperature=0.3` | 同上 | 同上 | P0 |
-| RAG-INT-003 | rag | Integration | top_k 透传 | `top_k=1` / `5` / `0` | 传入 `store.search` 的 k 与返回值长度一致；`k=0` → 空 hits → 走"课件库还是空的"分支 | VectorStore | 假 encoder 返回固定向量 | P1 |
+| RAG-INT-003 | rag | Integration | 混合检索与 top_k | `top_k=1` / `5` / `0` | 两路召回后按融合排名取前 k 条；`k=0` → 空 hits → 走"课件库还是空的"分支 | VectorStore | 假 encoder 返回固定向量 | P1 |
 | RAG-INT-004 | rag→pipeline | Integration | `store=None` 的真实失败面 | Router 判 `concept`，`run(question, None)` | 已定案（2026-11-22，§13 第 1 条）：进入 RAG 分支前显式抛 `ValueError`（消息含 `VectorStore`），不调用 `None.search`，Session 不写回。现状仍为 `AttributeError` → DEF-05，`xfail(strict=True)` 定标 | pipeline | patch Router，其余真实 | P0 |
 | RAG-INT-005 | rag→session | Integration | 空回答写回保护 | fake 生成响应为 None、空字符串或纯空白 | Pipeline 抛 `RuntimeError("模型没有返回有效内容")`，Session 不变。对应 DEF-06 | pipeline、session | patch Router + `aurora.rag.get_client` | P0 |
 | RAG-INT-006 | rag | Integration | 检索分数非归一化风险 | 未归一化向量入库 | 点积不再等于余弦；记录该前置条件必须在 `embedder` 侧保证 | NumPy | 无 | P2 |

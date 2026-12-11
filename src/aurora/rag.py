@@ -3,7 +3,7 @@
 这是 W2 的核心成果：学伴从「凭记忆回答」升级为「引用课件回答」。
 
 三步，正好对应 RAG 三个字母：
-    R（Retrieve 检索）  encode_query(问题) -> store.search(top_k)
+    R（Retrieve 检索）  BGE 向量与 BM25 关键词召回 -> RRF 融合 -> top-k
     A（Augment 增强）   把命中的片段拼成上下文，塞进 prompt
     G（Generate 生成）  让 DeepSeek 基于上下文回答
 
@@ -37,13 +37,15 @@ RAG_SYSTEM_PROMPT = """你是「Aurora」，一位耐心的模拟电子技术课
 
 
 def retrieve(store: VectorStore, question: str, top_k: int = 3) -> list[SearchResult]:
-    """第一步 R（检索）：把问题向量化，取出最相关的 top_k 个片段。
+    """第一步 R（检索）：融合向量和关键词召回，返回 top_k 个片段。
 
     注意这里用的是 encode_query（带查询前缀），而建库时用的是 encode_passages
     （不带前缀）——这正是 BGE 的推荐用法：问题加前缀、文档不加，检索更准。
     """
+    if top_k <= 0 or not len(store):
+        return []
     query_vector = encode_query(question)
-    return store.search(query_vector, top_k=top_k)
+    return store.search_hybrid(question, query_vector, top_k=top_k)
 
 
 def build_context(hits: list[SearchResult]) -> str:

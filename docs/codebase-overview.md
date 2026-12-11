@@ -229,19 +229,19 @@ UTF-8 模式可避免 Windows 的 GBK 输出无法显示部分 OCR 字符。这�
 ```text
 standalone query
   → encode_query() 添加 BGE 查询前缀并向量化
-  → VectorStore.search() 与全部向量做点积
-  → 取分数最高的 top-k 个 SearchResult
+  → BGE 向量点积与 BM25 关键词分别召回
+  → RRF 融合两路排名，返回前 top-k 个 SearchResult
   → build_context() 拼接来源和正文
   → 原始问题 + 历史 + 检索上下文发送给 DeepSeek
   → 返回 answer 和 hits
 ```
 
 文档向量和查询向量均做归一化，因此 `VectorStore.search()` 直接使用矩阵点积作为余弦相似度。
+BM25 使用片段标题和正文，中文连续文本按相邻双字切分，字母与数字转小写并去掉下划线。关键词倒排索引首次检索时在内存构建，复用现有磁盘索引。两路各取最多 `max(20, top_k)` 个候选，RRF 常数为 60。结果按融合排名返回，`SearchResult.score` 仍表示余弦相似度。
 
 当前 RAG **未实现**以下能力：
 
 - 相似度最低阈值。
-- 关键词与向量混合检索。
 - rerank。
 - metadata filter。
 - 来源权限或可信等级。

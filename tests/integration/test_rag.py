@@ -64,10 +64,10 @@ def test_rag_int_001__query_only_affects_retrieval_not_generation(
     assert answer == "uo = +60V"
     assert encoded == [query]
     assert [hit.chunk.source for hit in hits] == [
+        "synthetic-feedback.md",
         "synthetic-opamp.md",
-        "synthetic-power.md",
     ]
-    assert [hit.score for hit in hits] == pytest.approx([1.0, 0.6])
+    assert [hit.score for hit in hits] == pytest.approx([0.0, 1.0])
 
     messages = fake.last_call["messages"]
     assert [message["role"] for message in messages] == [
@@ -137,7 +137,7 @@ def test_rag_int_002__custom_system_prompt_overrides_default(
     [(1, 1, True), (5, 3, True), (0, 0, False)],
     ids=["k-1", "k-over-size", "k-0"],
 )
-def test_rag_int_003__top_k_is_passed_to_store_search(
+def test_rag_int_003__top_k_limits_fused_results(
     monkeypatch,
     scripted_client_factory,
     response_factory,
@@ -147,7 +147,7 @@ def test_rag_int_003__top_k_is_passed_to_store_search(
     expected_hits,
     model_called,
 ):
-    """RAG-INT-003：top_k 原样传给 store.search；k=0 时走空索引分支且不调用模型。"""
+    """RAG-INT-003：融合后按 top_k 截断；k=0 时不检索、不调用生成模型。"""
     vectors, chunks = tiny_vector_data
     store = RecordingStore(chunks=chunks, vectors=vectors)
     monkeypatch.setattr(rag, "encode_query", lambda text: QUERY_VECTOR)
@@ -165,7 +165,7 @@ def test_rag_int_003__top_k_is_passed_to_store_search(
 
     answer, hits = rag.ask_rag("虚短是什么", store, top_k=top_k)
 
-    assert store.requested_top_k == [top_k]
+    assert store.requested_top_k == ([20] if top_k else [])
     assert len(hits) == expected_hits
     if model_called:
         assert answer == "回答"

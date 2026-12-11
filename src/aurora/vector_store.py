@@ -17,12 +17,24 @@
 """
 
 import json
+import re
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
+from functools import cached_property
+from math import log1p
 from pathlib import Path
 
 import numpy as np
 
 from aurora.chunker import Chunk
+
+
+def _terms(text: str):
+    for word in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", text.lower().replace("_", "")):
+        if word.isascii() or len(word) == 1:
+            yield word
+        else:
+            yield from (word[i:i + 2] for i in range(len(word) - 1))
 
 
 @dataclass
@@ -43,11 +55,63 @@ class VectorStore:
         self.vectors: np.ndarray = vectors
 
     def add(self, chunk: Chunk, vector: np.ndarray) -> None:
-        self.chunks.append(chunk)
         if self.vectors is None:
             self.vectors = vector.reshape(1, -1)
         else:
             self.vectors = np.vstack([self.vectors, vector.reshape(1, -1)])
+        self.chunks.append(chunk)
+        self.__dict__.pop("_keyword_index", None)
+
+    @cached_property
+    def _keyword_index(self) -> dict[str, list[tuple[int, float]]]:
+        documents = [Counter(_terms(f"{chunk.heading} {chunk.text}")) for chunk in self.chunks]
+        lengths = [document.total() for document in documents]
+        mean_length = sum(lengths) / len(documents) if documents else 0
+        frequencies = Counter(term for document in documents for term in document)
+        weights = {
+            term: log1p((len(documents) - count + 0.5) / (count + 0.5))
+            for term, count in frequencies.items()
+        }
+        postings = defaultdict(list)
+        for row, document in enumerate(documents):
+            normalization = 1.2 * (0.25 + 0.75 * lengths[row] / (mean_length or 1))
+            for term, count in document.items():
+                score = weights[term] * 2.2 * count / (count + normalization)
+                postings[term].append((row, score))
+        return postings
+
+    def search_hybrid(
+        self, query: str, query_vector: np.ndarray, top_k: int = 3,
+    ) -> list[SearchResult]:
+        """融合 BM25 和向量排名，返回前 top_k 个片段及其余弦相似度。"""
+        if top_k <= 0 or self.vectors is None or not len(self.vectors):
+            return []
+        candidate_count = max(20, top_k)
+        vector_hits = self.search(query_vector, top_k=candidate_count)
+        keyword_scores = Counter()
+        for term in sorted(set(_terms(query))):
+            for row, score in self._keyword_index.get(term, ()):
+                keyword_scores[row] += score
+        if not keyword_scores:
+            return vector_hits[:top_k]
+
+        keyword_rows = sorted(keyword_scores, key=lambda row: (-keyword_scores[row], row))
+        keyword_chunks = [self.chunks[row] for row in keyword_rows[:candidate_count]]
+        fused = Counter()
+        for ranking in ([hit.chunk for hit in vector_hits], keyword_chunks):
+            for rank, chunk in enumerate(ranking, 1):
+                fused[id(chunk)] += 1 / (60 + rank)
+
+        cosine_hits = {id(hit.chunk): hit for hit in vector_hits}
+        keyword_positions = {id(self.chunks[row]): row for row in keyword_rows[:candidate_count]}
+        results = []
+        for chunk_id, _ in fused.most_common(top_k):
+            if chunk_id in cosine_hits:
+                results.append(cosine_hits[chunk_id])
+            else:
+                row = keyword_positions[chunk_id]
+                results.append(SearchResult(self.chunks[row], float(self.vectors[row] @ query_vector)))
+        return results
 
     def search(self, query_vector: np.ndarray, top_k: int = 3) -> list[SearchResult]:
         """检索最相关的 top_k 个片段。
